@@ -17,12 +17,13 @@ plugin, so here it is, in two forms built from the same reader.
 | Runs in | the desktop app, `rustgis-cli`, Python and the [web app](https://web.rustgis.app) | the desktop app, `rustgis-cli` and Python (Linux, macOS, Windows) |
 | Sandboxed | yes: a WebAssembly module that can only read the file you pick | **no**: a native program that runs as you |
 | Largest file | 64 MB in principle, about 10 MB in practice (see [Limits](#limits)) | 512 MB |
-| Speed | a 10 MB message takes several seconds | a 60 MB message takes about a second |
+| Speed | a 10 MB message takes several seconds | a 60 MB message takes one to two seconds |
 | Needs RustGIS | 0.3.0 or later | 0.7.0 or later |
 
 Use **AIXM (Web)** for a regional extract or a test file, and whenever you're in the browser.
 Use **AIXM (Desktop)** for national files, such as the FAA's NASR files. You can install both:
-they give the same layers for the same file and date.
+they give the same layers for the same file and date, unless AIXM (Web) reaches one of its
+limits, which it says.
 
 ## Add a plugin
 
@@ -46,14 +47,21 @@ rustgis-cli plugins install aixm-web-0.1.0.rgplugin
 rustgis-cli plugins install aixm-desktop-0.1.0-macos.rgplugin
 ```
 
-Before it loads a plugin, RustGIS shows what it may do. Both ask for the **files** permission,
-so the tool can read the AIXM file you pick, and nothing else.
+Before it loads a plugin, RustGIS shows what it may do. Both ask for the **files** permission.
+For AIXM (Web), that is all it can do: the sandbox lets the tool read the AIXM file you pick,
+and nothing else. AIXM (Desktop) is a native program that runs with your own access to your
+computer: the permission describes what it asks RustGIS for (the path of the file you pick), not
+a limit on what it can do.
 
 AIXM (Desktop) is a program on your computer, not a sandboxed module, so RustGIS marks it
 **Not sandboxed** in the Plugin Manager and says so when you install it. Its source is this
 repository, and the release workflow builds its programs from it. It isn't available in the web
 app (the Browse list there shows it as *Desktop and command line only*) or on phones. The iOS
 app installs no plugins at all.
+
+AIXM (Desktop)'s programs run on Linux on x86-64 with glibc 2.35 or later (they are built on
+Ubuntu 22.04), on macOS 11 or later (Apple silicon and Intel), and on Windows on x86-64. The
+Windows program carries its own C runtime, so it doesn't need the Visual C++ Redistributable.
 
 ## Use it
 
@@ -90,8 +98,8 @@ A clean file gives none. For example:
   aside` (the file is too large for AIXM (Web); use AIXM (Desktop)).
 
 While AIXM (Desktop) runs, the Tools pane shows what it is doing (loading the file, reading the
-features at the date with a count every 100,000, writing the layers), and **Cancel** stops it. AIXM (Web) can't report progress, and Cancel lets
-it finish and drops its result.
+features at the date, with a count every 100,000, and writing the layers), and **Cancel** stops
+it. AIXM (Web) can't report progress, and Cancel lets it finish and drops its result.
 
 ### On the command line
 
@@ -177,15 +185,19 @@ SNAPSHOT, and that is said.
 
 - **Size.** Files up to 512 MB. A larger one is refused before it is read, with the advice to
   read a smaller extract. There is no fuel budget.
-- **Memory.** A read is planned at up to three times the file's size beside it (1.5 GB at
-  512 MB), refused before it starts past that, so it never runs out partway. On an Apple Silicon
-  Mac, the program peaked at 593 MiB reading a 62 MB message of dense airspace coordinates
-  (0.9 seconds), 496 MiB for a 60 MB message of many values (1.7 seconds), and 1.9 GiB for a
+- **Memory.** A run is planned at up to 2.75 GiB, counted as if all of it were held at once: the
+  file (up to 512 MiB), up to three times its size beside it while it is read, and the JSON
+  values of the reply (up to three times the 240 MiB result). The size limit keeps a run within
+  that plan, so a file past it is refused instead of running out of memory partway, for the kinds
+  of message measured. On an Apple Silicon Mac, the program peaked at 557 MiB reading a 60 MB
+  message of dense airspace coordinates (1.4 seconds) and 1.24 GiB for a 250 MB one
+  (2.9 seconds), 496 MiB for a 60 MB message of many values (1.7 seconds), and 1.9 GiB for a
   503 MB one (12 seconds).
 - **Result.** RustGIS reads at most 256 MiB from a process plugin, so the GeoJSON returned is
   kept within 240 MB, counted at the most each position and value could take when written (the
-  text itself is often half that). Past about 250 MB of AIXM, some layers usually lose rows; each
-  says how many. Read a smaller extract, or one kind of feature, for the rest.
+  text itself is often half that). Past about 250 MB of AIXM, some layers usually lose rows, and
+  sooner for dense coordinates (a 250 MB message of dense airspace kept 2,266 of its 4,826
+  airspaces); each says how many. Read a smaller extract, or one kind of feature, for the rest.
 
 ### Both
 
@@ -282,10 +294,15 @@ while you work, add `dist/aixm-web` or `dist/aixm-desktop` with
 **Plugin Manager › Settings › Add Plugin Folder…**, or pass `--no-plugins --plugin dist/<id>` to
 `rustgis-cli run`.
 
-CI builds and tests both plugins, builds AIXM (Desktop) on Linux, macOS (universal) and Windows,
-and runs both in the latest RustGIS (or the release the `RUSTGIS_VERSION` repository variable
-names) on the Donlon sample. The registry's own smoke test skips `read-aixm`, since its
+CI builds and tests both plugins, builds AIXM (Desktop) on Linux, macOS (universal) and Windows
+and runs each platform's program on the Donlon sample, and runs both plugins on it in the latest
+RustGIS (or the release the `RUSTGIS_VERSION` repository variable names). The registry's own smoke test skips `read-aixm`, since its
 parameters have no defaults; ours gives them the sample file and a date.
+
+The release packages, AIXM (Desktop)'s executables among them, are built by this repository's CI
+from this source, at the tagged commit, never on someone's computer; each tag's release lists
+every package's SHA-256 beside it. Packaging AIXM (Desktop) on your own computer writes no
+registry entry: one is made only with all three platforms' packages.
 
 To release, set the same `version` in both `plugin.json` files and their `Cargo.toml`, commit,
 and push a matching tag (`v0.1.0`). The Release workflow runs CI with the tag and publishes both
