@@ -3128,3 +3128,21 @@ fn names_from_the_file_are_kept_to_a_length_and_paths_are_left_off() {
     let e = read("/secret/dir/x.kml", b"<kml xmlns=\"http://www.opengis.net/kml/2.2\"/>", &at("2026-01-15")).unwrap_err().to_string();
     assert!(e.starts_with("x.kml: not an AIXM message"), "{e}");
 }
+
+#[test]
+fn a_file_past_the_limits_given_is_refused_before_it_is_read_and_says_them() {
+    let opts = at("2026-01-15");
+    let small = Limits { max_file_bytes: DONLON.len() - 1, planned: usize::MAX, max_file_is: "this reader takes" };
+    let e = read_limited("/data/donlon-aixm.xml", DONLON, &opts, &small).unwrap_err().to_string();
+    assert_eq!(e, "donlon-aixm.xml is larger than the 0 MB this reader takes: read a smaller extract of it");
+    // At the limit it is read, as with the WebAssembly plugin's.
+    let exact = Limits { max_file_bytes: DONLON.len(), ..small };
+    assert_eq!(
+        read_limited("donlon-aixm.xml", DONLON, &opts, &exact).unwrap().len(),
+        read("donlon-aixm.xml", DONLON, &opts).unwrap().len()
+    );
+    // A planned allowance too small for the read refuses it too, before reading.
+    let tight = Limits { planned: DONLON.len(), ..exact };
+    assert!(read_limited("donlon-aixm.xml", DONLON, &opts, &tight).unwrap_err().to_string().contains("more than the plugin can set aside"));
+    assert_eq!(Limits::WEB.max_file_bytes, 64 << 20);
+}

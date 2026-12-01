@@ -2679,10 +2679,43 @@ struct FileNotes {
 /// several), at the effective date `opts.at` (which must be given). Members are found
 /// first in one pass over the text, then read one at a time.
 pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Dataset, ReadReport)>> {
-    read_within(file_name, bytes, opts, MIN_ROW_BYTES * 4, PLANNED)
+    read_limited(file_name, bytes, opts, &Limits::WEB)
 }
 
-/// What a read may hold beside the file. A plugin runs in 512 MB, which also holds the file, the
+/// How large a file a read takes, and what it may hold beside it: the WebAssembly plugin's
+/// ([`Limits::WEB`]), or larger ones for a native program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The largest file read; a larger one is refused before it is read.
+    pub max_file_bytes: usize,
+    /// What the read may hold beside the file, split among its allowances; a file that would need
+    /// more ([`HELD_PER_BYTE`] times its size) is refused before it is read.
+    pub planned: usize,
+    /// What the largest file is, for the message refusing a larger one ("the 64 MB {this}").
+    pub max_file_is: &'static str,
+}
+
+impl Limits {
+    /// The WebAssembly plugin's: the 64 MB RustGIS hands a plugin's `file` parameter, and
+    /// [`PLANNED`] of the 512 MB it runs in.
+    pub const WEB: Limits = Limits { max_file_bytes: MAX_FILE_BYTES, planned: PLANNED, max_file_is: "a plugin is handed" };
+}
+
+/// [`read`] within `limits`: a file larger than they allow is refused with a way out, rather than
+/// read until memory runs out partway.
+pub fn read_limited(file_name: &str, bytes: &[u8], opts: &Options, limits: &Limits) -> Result<Vec<(Dataset, ReadReport)>> {
+    if bytes.len() > limits.max_file_bytes {
+        let shown = clean(file_name.rsplit(['/', '\\']).next().unwrap_or(file_name), MAX_NAME);
+        return Err(DataError::Format(format!(
+            "{shown} is larger than the {} MB {}: read a smaller extract of it",
+            limits.max_file_bytes >> 20,
+            limits.max_file_is
+        )));
+    }
+    read_within(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned)
+}
+
+/// What a read may hold beside the file in the WebAssembly plugin ([`Limits::WEB`]). It runs in 512 MB, which also holds the file, the
 /// request it came in and the GeoJSON returned (`crate::output`). It is one total, split in
 /// sixteenths among the read's allowances (`SHARE_…`), which together never pass it.
 const PLANNED: usize = 128 << 20;
@@ -2711,7 +2744,7 @@ fn share(planned: usize, sixteenths: usize) -> usize {
 /// A file of shorter positions may run out of them: the features past that are left out, and said.
 const WRITTEN_POSITION_BYTES: usize = 8;
 
-/// The largest file read: what RustGIS hands a plugin's `file` parameter.
+/// The largest file the WebAssembly plugin reads: what RustGIS hands a plugin's `file` parameter.
 pub const MAX_FILE_BYTES: usize = 64 << 20;
 
 /// Most nodes a member parsed on its own may have, as RustGIS's XML readers allow in the browser.
@@ -2721,21 +2754,15 @@ const XML_NODES: u32 = 8_000_000;
 /// points. Measured natively (peak resident memory less the file's and the program's own): about
 /// 1.0 times a 10 MB message that is mostly coordinates (207 airspaces of 2,000 positions), and 2.3
 /// times a 9.8 MB one of many values (the Donlon sample's features repeated 104 times); rounded up.
-const HELD_PER_BYTE: usize = 3;
+pub const HELD_PER_BYTE: usize = 3;
 
-/// [`read`], its tables of at most eight times the file's size, or `dense_floor` bytes when that is
+/// [`read_limited`] past its file's size check, its tables of at most eight times the file's size, or `dense_floor` bytes when that is
 /// more.
 fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize, planned: usize) -> Result<Vec<(Dataset, ReadReport)>> {
     // The file's own name, without the folders a path gives (either kind of slash), as messages and
     // layer names may show it.
     let shown = clean(file_name.rsplit(['/', '\\']).next().unwrap_or(file_name), MAX_NAME);
     let file_name = shown.as_str();
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(DataError::Format(format!(
-            "{file_name} is larger than the {} MB a plugin is handed: read a smaller extract of it",
-            MAX_FILE_BYTES >> 20
-        )));
-    }
     let text = match std::str::from_utf8(bytes) {
         Ok(t) => t,
         // A file cut inside a character is read up to it.

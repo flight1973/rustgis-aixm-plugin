@@ -40,8 +40,10 @@ pub fn tool_output(read: Vec<(Dataset, ReadReport)>) -> Json {
     tool_output_within(read, MAX_REPLY_BYTES)
 }
 
-/// [`tool_output`], the GeoJSON kept within `budget` bytes written.
+/// [`tool_output`], the GeoJSON kept within `budget` bytes written (and its messages saying so).
 pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -> Json {
+    // What the messages say the result may come to.
+    let limit_mb = (budget >> 20).max(1);
     let (mut layers, mut tables) = (Vec::new(), Vec::new());
     // Each message, and whether it says rows were left out: those are never dropped to keep within
     // what RustGIS takes.
@@ -59,8 +61,8 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
             let n = if left_out == 1 { String::new() } else { format!("{left_out} ") };
             messages.push((
                 format!(
-                    "{name}: {n}{rows} left out: the result would pass the {} MB a plugin's result may come to (read a smaller extract of the message)",
-                    MAX_REPLY_BYTES >> 20
+                    "{name}: {n}{rows} left out: the result would pass the {} MB this plugin's result may come to (read a smaller extract of the message)",
+                    limit_mb
                 ),
                 true,
             ));
@@ -78,10 +80,10 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
         let first: Vec<String> = losses.iter().take(3).map(|(name, n)| format!("{name} ({n})")).collect();
         messages.push((
             format!(
-                "rows left out of {} layers ({rows} rows: {}, …): the result would pass the {} MB a plugin's result may come to (read a smaller extract of the message)",
+                "rows left out of {} layers ({rows} rows: {}, …): the result would pass the {} MB this plugin's result may come to (read a smaller extract of the message)",
                 losses.len(),
                 first.join(", "),
-                MAX_REPLY_BYTES >> 20
+                limit_mb
             ),
             true,
         ));
@@ -273,6 +275,16 @@ mod tests {
         // Within it, nothing is said.
         let out = tool_output(vec![(dataset("t DesignatedPoint", 100), ReadReport::default())]);
         assert_eq!(out["messages"], json!([]));
+    }
+
+    #[test]
+    fn rows_left_out_say_the_budget_they_were_kept_within() {
+        let read = || vec![(dataset("t DesignatedPoint", 300_000), ReadReport::default())];
+        let said = |out: &Json| out["messages"][0].as_str().unwrap_or_default().to_string();
+        let out = tool_output_within(read(), 3 << 20);
+        assert!(said(&out).contains("would pass the 3 MB this plugin's result may come to"), "{}", said(&out));
+        let out = tool_output_within(read(), 5 << 20);
+        assert!(said(&out).contains("would pass the 5 MB this plugin's result may come to"), "{}", said(&out));
     }
 
     #[test]
