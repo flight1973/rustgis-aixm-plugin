@@ -2,7 +2,7 @@
   "id": "aixm-web",
   "name": "AIXM (Web)",
   "version": "0.1.0",
-  "description": "Reads AIXM 5.1, 5.1.1 and 5.2 messages (airports, navaids, points, routes, airspace, obstacles) and the FAA's AIXM 5.1 NASR files: a layer per feature kind, each feature as it is on the date you give. Sandboxed: runs in the desktop app, on the command line and in the web app, for files up to about 10 MB (AIXM (Desktop) reads larger ones).",
+  "description": "Reads AIXM 5.1, 5.1.1 and 5.2 messages (airports, navaids, points, routes, airspace, obstacles) and the FAA's AIXM 5.1 NASR files: a layer per feature kind, each feature as it is on the date you give. Sandboxed: runs in the desktop app, on the command line and in the web app, for files up to about 10 MB in practice and 64 MB at most (AIXM (Desktop) reads larger ones).",
   "author": "Cory Douglas Martin",
   "homepage": "https://github.com/flight1973/rustgis-aixm-plugin",
   "license": "Apache-2.0",
@@ -23,7 +23,7 @@
           "kind": "file",
           "required": true,
           "extensions": ["xml", "aixm"],
-          "help": "An AIXMBasicMessage (AIXM 5.1, 5.1.1 or 5.2) or an FAA NASR subscriber file of AIXM 5.1, at most 64 MB."
+          "help": "An AIXMBasicMessage (AIXM 5.1, 5.1.1 or 5.2) or an FAA NASR subscriber file of AIXM 5.1: at most 64 MB, which RustGIS hands a plugin; about 10 MB in practice, past which a read usually runs too long (AIXM (Desktop) reads larger ones)."
         },
         {
           "name": "at",
