@@ -137,7 +137,7 @@ def main() -> int:
         problems.append(f"the tag {args.tag} doesn't match plugin.json's version {version} (tag v{version})")
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     if cargo["package"]["version"] != version:
-        print(f"warning: Cargo.toml's version {cargo['package']['version']} isn't plugin.json's {version}", file=sys.stderr)
+        problems.append(f"Cargo.toml's version {cargo['package']['version']} isn't plugin.json's {version}: set both")
 
     if not args.no_build:
         subprocess.run(["cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "-p", cargo["package"]["name"]], cwd=REPO, check=True)
