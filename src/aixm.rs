@@ -117,7 +117,10 @@ impl Options {
     /// Reads `"at"` as a date or date and time (`2026-01-15`, `2026-01-15T12:00Z`): UTC unless it
     /// says its zone.
     pub fn at_text(text: &str) -> std::result::Result<Self, String> {
-        crate::time::parse_text(text).map(|t| Options { at: Some(t) }).ok_or_else(|| {
+        // A whole date: a year, or a year and month, names no one day.
+        let date = text.trim().split(['T', 't', ' ']).next().unwrap_or_default();
+        let whole = date.trim_start_matches('-').split(['-', '/']).count() == 3;
+        whole.then(|| crate::time::parse_text(text)).flatten().map(|t| Options { at: Some(t) }).ok_or_else(|| {
             format!("'{}' isn't a date (an AIXM effective date is written like 2026-01-15 or 2026-01-15T12:00Z)", quoted(text))
         })
     }

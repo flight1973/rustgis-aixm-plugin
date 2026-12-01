@@ -35,6 +35,9 @@ rustgis_plugin::export!(handle);
 
 /// The `read-aixm` tool: its file read at its date.
 pub fn read_aixm(mut req: Request) -> Result<Value, String> {
+    if req.params.get("at").is_some_and(|v| !v.is_null() && !v.is_string()) {
+        return Err("'at' must be text: the effective date, written like 2026-01-15 or 2026-01-15T12:00Z".into());
+    }
     let at = req.str("at").map(str::trim).filter(|t| !t.is_empty()).ok_or(
         "'at' is required: the effective date, written like 2026-01-15 or 2026-01-15T12:00Z (a plugin can't read the computer's clock, so it doesn't default to today)",
     )?;
@@ -261,6 +264,15 @@ mod tests {
         assert!(e.contains("'at' is required"), "{e}");
         let e = handle(request("donlon-aixm.xml", DONLON, Some("next tuesday"))).unwrap_err();
         assert!(e.contains("isn't a date"), "{e}");
+        // A year, or a year and month, isn't a day.
+        for partial in ["2026", "2026-01", "2026/01"] {
+            let e = handle(request("donlon-aixm.xml", DONLON, Some(partial))).unwrap_err();
+            assert!(e.contains("isn't a date"), "{partial}: {e}");
+        }
+        let mut number = request("donlon-aixm.xml", DONLON, None);
+        number.params["at"] = json!(20260115);
+        let e = handle(number).unwrap_err();
+        assert!(e.contains("'at' must be text"), "{e}");
         let mut no_file = request("donlon-aixm.xml", DONLON, Some("2026-01-15"));
         no_file.files.clear();
         assert!(handle(no_file).unwrap_err().contains("'file'"));

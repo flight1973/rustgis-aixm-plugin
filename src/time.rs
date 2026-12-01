@@ -42,7 +42,15 @@ pub fn parse_text(s: &str) -> Option<f64> {
         c.second = match hms.next() {
             // Up to 60.999: a leap second is accepted on purpose (it reads as the next minute's
             // start).
-            Some(p) => p.parse::<f64>().ok().filter(|x| (0.0..61.0).contains(x))?,
+            // Digits only (`05`, `05.250`): not a sign, an exponent or `inf`.
+            Some(p) => {
+                let (whole, frac) = p.split_once('.').unwrap_or((p, "0"));
+                digits(whole, 1, 2)?;
+                if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                p.parse::<f64>().ok().filter(|x| (0.0..61.0).contains(x))?
+            }
             None => 0.0,
         };
         if hms.next().is_some() || c.hour > 24 || (c.hour == 24 && (c.minute != 0 || c.second != 0.0)) || c.minute > 59 {
@@ -221,6 +229,10 @@ mod tests {
             "2015-01-01T",
             "99999999999-01-01",
             "2015-01-01T00:00+99:99",
+            "2015-01-01T00:00:1e1",
+            "2015-01-01T00:00:+5",
+            "2015-01-01T00:00:5.",
+            "2015-01-01T00:00:inf",
         ] {
             assert!(parse_text(bad).is_none(), "{bad}");
         }
