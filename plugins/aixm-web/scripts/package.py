@@ -44,7 +44,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent.parent
 DIST = REPO / "dist"
-TARGET = REPO / "target" / "wasm32-unknown-unknown" / "release"
+# Where cargo builds: CARGO_TARGET_DIR when it is set (relative to the repository, as cargo run
+# there takes it), else the repository's target/, so the module packaged is the one just built.
+CARGO_TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target")
+TARGET = (CARGO_TARGET if CARGO_TARGET.is_absolute() else REPO / CARGO_TARGET) / "wasm32-unknown-unknown" / "release"
 BUILD_PY_COMMIT = "3e3d936d36661fbd4bf5bdf67bb40b25dbfca214"
 BUILD_PY_SHA256 = "f368495e2f270503b929977b0f590171f86eaf9f809e4d52ea7f8899ebb19028"
 BUILD_PY = f"https://raw.githubusercontent.com/opengeos/rustgis-plugins/{BUILD_PY_COMMIT}/scripts/build.py"
