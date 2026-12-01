@@ -1277,7 +1277,12 @@ impl Shapes {
         let straight = vec![a, m, b];
         let (a, b) = (next_to(a, m.x), next_to(b, m.x));
         let Some((center, cw)) = fit_center(a, m, b) else {
-            notes.straight_arcs = true;
+            // Three nearly in a line: an arc through them is within the tolerance of the straight
+            // lines between them (which pass through all three), so drawing those loses nothing
+            // and isn't said. A circle isn't a line, however flat its three points.
+            if circle || flat_arc_m(a, m, b) >= ARC_TOLERANCE_M {
+                notes.straight_arcs = true;
+            }
             return straight;
         };
         let (r, az_a, _) = crate::geo::wgs84_inverse(center, a);
@@ -1714,6 +1719,28 @@ fn circumcenter(pa: Coord, pm: Coord, pb: Coord) -> Option<Coord> {
     Some(Coord::new(ux, uy)).filter(|u| u.is_finite())
 }
 
+/// How far the arc from `a` through `m` to `b` strays from the straight lines `a`–`m`–`b` at most,
+/// in meters: its sagitta over the chord `a`–`b`, in an azimuthal equidistant plane centered on
+/// `m` (where distances from it are true). The circle through the three has radius
+/// R = |am|·|mb| / 2d, d being `m`'s distance from the chord c, and the arc over the chord sagitta
+/// R − √(R² − c²/4), worked out as (c²/4) / (R + √(R² − c²/4)), which keeps its digits for a
+/// nearly straight arc. Infinite when `m` isn't between `a` and `b` (the arc would go the long way
+/// round), or it can't be worked out.
+fn flat_arc_m(a: Coord, m: Coord, b: Coord) -> f64 {
+    let plane = crate::geo::Aeqd::new(m);
+    let (pa, pb) = (plane.forward(a), plane.forward(b));
+    let (am, mb) = (pa.x.hypot(pa.y), pb.x.hypot(pb.y));
+    let (cx, cy) = (pb.x - pa.x, pb.y - pa.y);
+    let c = cx.hypot(cy);
+    // `m` (the origin) between the two: before `b` going from `a`, and before `a` going from `b`.
+    let between = -(pa.x * cx + pa.y * cy) > 0.0 && pb.x * cx + pb.y * cy > 0.0;
+    let d = (pa.x * pb.y - pa.y * pb.x).abs() / c;
+    let r = am * mb / (2.0 * d);
+    let half = c * c / 4.0;
+    let sagitta = half / (r + (r * r - half).max(0.0).sqrt());
+    if between && sagitta.is_finite() { sagitta } else { f64::INFINITY }
+}
+
 /// Steps [`fit_center`] may take; it converges in a few.
 const FIT_STEPS: usize = 12;
 
@@ -1721,7 +1748,9 @@ const FIT_STEPS: usize = 12;
 /// whether `a` → `m` → `b` runs clockwise round it. Each step projects the three in an azimuthal
 /// equidistant plane centered on the estimate, where distances from it are true, and moves it to
 /// their circumcenter there; at the center the three are equally far, and it stays put. Found once
-/// it moves less than a millimeter; `None` when the three are in a line, or it doesn't settle.
+/// it moves less than a billionth of the radius (and at most a micrometer below a kilometer, where
+/// that is finer than the positions are written); `None` when the three are in a line, or it
+/// doesn't settle.
 fn fit_center(a: Coord, m: Coord, b: Coord) -> Option<(Coord, bool)> {
     let mut center = m;
     for _ in 0..FIT_STEPS {
@@ -1734,11 +1763,12 @@ fn fit_center(a: Coord, m: Coord, b: Coord) -> Option<(Coord, bool)> {
         if moved > MAX_RADIUS_M * 2.0 {
             return None;
         }
+        let radius = (pa.x - u.x).hypot(pa.y - u.y);
         center = plane.inverse(u);
         if !center.is_finite() {
             return None;
         }
-        if moved < 1e-3 {
+        if moved < (1e-9 * radius).max(1e-6) {
             return Some((center, !ccw));
         }
     }

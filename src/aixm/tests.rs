@@ -1471,8 +1471,12 @@ fn an_arc_with_too_few_positions_is_drawn_through_them_and_an_empty_one_is_skipp
     let notes = said(&out);
     assert!(notes.iter().any(|m| m.contains("1 feature has an arc or circle with no positions, left out")), "{notes:?}");
     assert!(!notes.iter().any(|m| m.contains("not given the three positions") || m.contains("drawn as points along them")), "{notes:?}");
-    // In a line straight (along a meridian), drawn straight and said; a real arc says nothing of it.
+    // In a line (along a meridian), the middle one between the others: drawn straight, which is the
+    // arc, and nothing said; the middle one past an end: drawn straight and said; a real arc says
+    // nothing of it.
     let out = run("50 11 50.5 11 51 11");
+    assert!(!said(&out).iter().any(|m| m.contains("drawn straight")), "{:?}", said(&out));
+    let out = run("50 11 51 11 50.5 11");
     assert!(said(&out).iter().any(|m| m.contains("1 feature has an arc or circle drawn straight")), "{:?}", said(&out));
     let out = run("50 11 50.5 11.5 51 11");
     assert!(!said(&out).iter().any(|m| m.contains("drawn straight:") || m.contains("with no positions")), "{:?}", said(&out));
@@ -1529,7 +1533,10 @@ fn a_circle_given_more_than_three_positions_or_in_a_line_is_said() {
     shapes.arcs_through(&c, "Circle", &mut notes);
     assert!(notes.short_arcs && !notes.straight_arcs);
     let mut notes = ShapeNotes::default();
-    shapes.arcs_through(&[Coord::new(10.0, 50.0), Coord::new(10.0, 50.1), Coord::new(10.0, 50.2)], "Arc", &mut notes);
+    shapes.arcs_through(&[Coord::new(10.0, 50.0), Coord::new(10.0, 50.2), Coord::new(10.0, 50.1)], "Arc", &mut notes);
+    assert!(notes.straight_arcs && !notes.short_arcs);
+    let mut notes = ShapeNotes::default();
+    shapes.arcs_through(&[Coord::new(10.0, 50.0), Coord::new(10.0, 50.1), Coord::new(10.0, 50.2)], "Circle", &mut notes);
     assert!(notes.straight_arcs && !notes.short_arcs);
     let mut notes = ShapeNotes::default();
     shapes.arcs_through(&c[..3], "Circle", &mut notes);
@@ -2842,6 +2849,39 @@ fn a_three_point_arc_is_a_circle_on_the_ellipsoid() {
     // A circle through three, the same circle all round.
     let circle = shapes.arc_through(on(0.0), on(120.0), on(240.0), true, &mut notes);
     assert!(circle.iter().all(|c| (meters_between(*c, center) - r).abs() < 0.01));
+}
+
+#[test]
+fn an_arc_through_three_points_close_together_is_drawn_without_a_notice() {
+    // Three points 0.01° of bearing apart on circles of 10 m to 1,000 km: on the circle, however
+    // the fit ends, and nothing said of a straight arc (the straight lines are within the tolerance).
+    let center = Coord::new(10.0, 50.0);
+    for r in [10.0, 10_000.0, 1_000_000.0] {
+        let on = |bearing: f64| crate::geo::wgs84_direct(center, bearing, r).0;
+        let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+        let mut notes = ShapeNotes::default();
+        let arc = shapes.arc_through(on(40.0), on(40.01), on(40.02), false, &mut notes);
+        assert!(!notes.straight_arcs, "{r}");
+        for c in &arc {
+            assert!((meters_between(*c, center) - r).abs() < 0.01, "{r} {c:?}: {}", meters_between(*c, center) - r);
+        }
+    }
+    // Three in a line with the middle one past the end, or a circle through three nearly in a
+    // line: drawn straight, and said.
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut notes = ShapeNotes::default();
+    let (a, b, m) = (Coord::new(10.0, 50.0), Coord::new(10.0, 50.1), Coord::new(10.0, 50.2));
+    shapes.arc_through(a, m, b, false, &mut notes);
+    assert!(notes.straight_arcs);
+    let mut notes = ShapeNotes::default();
+    shapes.arc_through(a, Coord::new(10.0, 50.05), b, true, &mut notes);
+    assert!(notes.straight_arcs);
+    // The settled fit is still the same circle to a centimeter.
+    let on = |bearing: f64| crate::geo::wgs84_direct(center, bearing, 5_000_000.0).0;
+    let mut notes = ShapeNotes::default();
+    let arc = shapes.arc_through(on(300.0), on(330.0), on(359.0), false, &mut notes);
+    assert!(notes.arcs && !notes.straight_arcs);
+    assert!(arc.iter().all(|c| (meters_between(*c, center) - 5_000_000.0).abs() < 0.01));
 }
 
 #[test]
