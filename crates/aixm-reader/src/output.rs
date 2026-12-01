@@ -1,10 +1,12 @@
 //! A read's layers as what a plugin tool returns: a GeoJSON FeatureCollection for each layer with
 //! shapes, the same for each table (rows without shapes), and the read's messages.
 //!
-//! RustGIS takes at most [`MAX_MESSAGES`] messages and replies of at most 128 MiB from a plugin,
-//! and the module has 512 MB for the file, the read and the reply together. The GeoJSON is kept
-//! within [`MAX_REPLY_BYTES`]: rows past it are left out, and each layer that loses some says how
-//! many. The JSON is built here, each value moved into place once, rather than with the SDK's
+//! RustGIS takes at most [`MAX_MESSAGES`] messages from a tool. The GeoJSON is kept within a
+//! budget: rows past it are left out, and each layer that loses some says how many.
+//! [`tool_output`] uses the WebAssembly plugin's, [`MAX_REPLY_BYTES`]: RustGIS takes replies of
+//! at most 128 MiB from a WebAssembly plugin, and the module has 512 MB for the file, the read and
+//! the reply together. [`tool_output_within`] takes the caller's: AIXM (Desktop) gives 240 MiB,
+//! under the 256 MiB line RustGIS reads from a process plugin. The JSON is built here, each value moved into place once, rather than with the SDK's
 //! `ToolOutput` and `geojson` helpers, which copy what they are given (the `json!` macro
 //! serializes a value it holds): that would double the reply's memory and the fuel it takes.
 
