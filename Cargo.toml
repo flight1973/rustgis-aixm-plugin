@@ -1,7 +1,7 @@
 [package]
 # The crate's name doesn't matter to RustGIS (the plugin's id is in plugin.json), but
 # scripts/setup.py sets it to the plugin's id.
-name = "my-plugin"
+name = "aixm"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"

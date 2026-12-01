@@ -1,69 +1,87 @@
-//! My Plugin: commands on the Plugins tab.
+//! AIXM: geoprocessing tools.
 //!
-//! RustGIS puts the commands declared in `plugin.json` in a group named after the plugin on the
-//! **Plugins** tab, in command search, and on the command line (`plugin:<id>/<command>`).
+//! A plugin's `tools` appear in the **Tools** pane under **Plugins › <toolbox>**, in command
+//! search, in `gp.run` and on the command line, with a form RustGIS builds from their `params`.
+//! A tool gets its layer parameters' features as GeoJSON (only the selected features when a
+//! layer has a selection) and returns new layers, tables or a selection, which RustGIS applies
+//! with undo. Tools make no host requests, so they need no permissions.
 //!
-//! - `layer-report` reads the map (`host::layers`) and shows a summary (`host::notify`).
-//! - `zoom-largest` runs a RustGIS command (`layer.zoomTo`), as a ribbon button would.
-//! - `pin-center` adds a layer (`host::add_layer`), which needs the `edit` permission.
+//! - `centroids` returns a new point layer.
+//! - `select-by-value` returns a selection, reading a `numericField`, a `choice` and a `number`.
 //!
-//! Messages are worded in the interface language with `Request::tr`, from the `i18n` table in
-//! `plugin.json`.
+//! Try them on the command line:
+//!
+//! ```text
+//! rustgis-cli run --plugin dist/aixm --sample \
+//!   --cmd 'gp.run={"tool": "plugin:aixm/select-by-value", "params": {"input": "Countries", "field": "pop_est", "value": 1e8}}'
+//! ```
 
-use rustgis_plugin::{Request, Value, geojson, host, json};
+use rustgis_plugin::{Kind, Request, ToolOutput, Value, geojson};
 
 /// `plugin.json`, for its translations.
 const MANIFEST: &str = include_str!("../plugin.json");
 
 fn handle(req: Request) -> Result<Value, String> {
-    match req.id.as_str() {
-        "layer-report" => layer_report(&req),
-        "zoom-largest" => zoom_largest(&req),
-        "pin-center" => pin_center(&req),
-        other => Err(format!("My Plugin has no command '{other}'")),
+    match (req.kind, req.id.as_str()) {
+        (Kind::Tool, "centroids") => centroids(&req),
+        (Kind::Tool, "select-by-value") => select_by_value(&req),
+        (_, other) => Err(format!("AIXM has no '{other}'")),
     }
 }
 
 rustgis_plugin::export!(handle);
 
-fn layer_report(req: &Request) -> Result<Value, String> {
-    let layers = host::layers()?;
-    let (n, features) = count(&layers);
-    host::notify(&req.tr(
-        MANIFEST,
-        "{n} layers with {features} features in all.",
-        &[("n", &n.to_string()), ("features", &features.to_string())],
-    ));
-    Ok(json!({"layers": n, "features": features}))
+fn centroids(req: &Request) -> Result<Value, String> {
+    let features = req.features("input")?;
+    let points: Vec<Value> = features
+        .iter()
+        .filter_map(|f| {
+            let [x, y] = mean(&geojson::positions(&f["geometry"]))?;
+            Some(geojson::feature(geojson::point(x, y), f["properties"].clone()))
+        })
+        .collect();
+    let n = points.len().to_string();
+    let name = format!("{} {}", req.str("input").unwrap_or("Input"), req.str("suffix").unwrap_or("centroids"));
+    Ok(ToolOutput::new().layer(name.trim(), geojson::collection(points)).message(req.tr(MANIFEST, "{n} centroids", &[("n", &n)])).into())
 }
 
-fn zoom_largest(req: &Request) -> Result<Value, String> {
-    let layers = host::layers()?;
-    let name = largest(&layers).ok_or_else(|| req.tr(MANIFEST, "The map has no feature layers.", &[]))?;
-    host::run("layer.zoomTo", json!({"layer": name}))?;
-    host::notify(&req.tr(MANIFEST, "Zoomed to {name}.", &[("name", &name)]));
-    Ok(json!({"layer": name}))
+fn select_by_value(req: &Request) -> Result<Value, String> {
+    let layer = req.str("input").ok_or("'input' is required")?;
+    let field = req.str("field").filter(|f| !f.is_empty()).ok_or("'field' is required")?;
+    let value = req.f64("value").unwrap_or(0.0);
+    let op = req.str("op").unwrap_or("greater than");
+    let features = req.features("input")?;
+    // Rows are positions in what the tool got: the whole layer, or its selected features.
+    let rows: Vec<usize> = features
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f["properties"][field].as_f64().is_some_and(|v| compare(v, op, value)))
+        .map(|(i, _)| i)
+        .collect();
+    let (n, total) = (rows.len().to_string(), features.len().to_string());
+    Ok(ToolOutput::new()
+        .select(layer, &rows)
+        .message(req.tr(MANIFEST, "{n} of {total} features selected", &[("n", &n), ("total", &total)]))
+        .into())
 }
 
-fn pin_center(req: &Request) -> Result<Value, String> {
-    let view = host::view()?;
-    let (lon, lat) = (view["center"][0].as_f64().unwrap_or(0.0), view["center"][1].as_f64().unwrap_or(0.0));
-    let name = req.str("name").unwrap_or("Pins");
-    let pins = geojson::collection(vec![geojson::feature(geojson::point(lon, lat), json!({"lon": lon, "lat": lat}))]);
-    host::add_layer(name, pins)
+/// The mean of `points`, or `None` when there are none.
+fn mean(points: &[[f64; 2]]) -> Option<[f64; 2]> {
+    if points.is_empty() {
+        return None;
+    }
+    let n = points.len() as f64;
+    let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p[0], y + p[1]));
+    Some([x / n, y / n])
 }
 
-/// The number of layers in `host.layers`'s answer, and of their features.
-fn count(layers: &Value) -> (usize, u64) {
-    let all = layers.as_array().map(Vec::as_slice).unwrap_or_default();
-    (all.len(), all.iter().filter_map(|l| l["features"].as_u64()).sum())
-}
-
-/// The name of the vector layer with the most features.
-fn largest(layers: &Value) -> Option<String> {
-    let all = layers.as_array()?;
-    let vector = all.iter().filter(|l| l["raster"] != true);
-    vector.max_by_key(|l| l["features"].as_u64().unwrap_or(0)).and_then(|l| l["name"].as_str()).map(str::to_string)
+/// Whether `v` is `op` (one of the `choice`'s values) `value`.
+fn compare(v: f64, op: &str, value: f64) -> bool {
+    match op {
+        "less than" => v < value,
+        "equal to" => v == value,
+        _ => v > value,
+    }
 }
 
 #[cfg(test)]
@@ -71,14 +89,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_largest_vector_layer() {
-        let layers = json!([
-            {"name": "Countries", "features": 177},
-            {"name": "Cities", "features": 243},
-            {"name": "Relief", "raster": true, "features": 0}
-        ]);
-        assert_eq!(count(&layers), (3, 420));
-        assert_eq!(largest(&layers).as_deref(), Some("Cities"));
-        assert_eq!(largest(&json!([])), None);
+    fn means_and_comparisons() {
+        assert_eq!(mean(&[[0.0, 0.0], [2.0, 4.0]]), Some([1.0, 2.0]));
+        assert_eq!(mean(&[]), None);
+        assert!(compare(2.0, "greater than", 1.0) && compare(1.0, "less than", 2.0) && compare(1.0, "equal to", 1.0));
+        assert!(!compare(1.0, "greater than", 1.0));
     }
 }

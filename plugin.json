@@ -1,45 +1,53 @@
 {
-  "id": "my-plugin",
-  "name": "My Plugin",
+  "id": "aixm",
+  "name": "AIXM",
   "version": "0.1.0",
-  "description": "Commands on the Plugins tab: a summary of the map's layers, zooming to the largest one, and a pin at the map's centre.",
-  "author": "Your Name",
-  "homepage": "https://github.com/you/my-plugin",
+  "description": "Geoprocessing tools: a point at the centre of each feature, and a selection of the features whose value is above a threshold.",
+  "author": "Cory Douglas Martin",
+  "homepage": "https://github.com/flight1973/rustgis-aixm-plugin",
   "license": "MIT",
   "entry": "plugin.wasm",
   "abi": 1,
   "minRustgisVersion": "0.3.0",
-  "permissions": ["edit"],
-  "commands": [
+  "permissions": [],
+  "tools": [
     {
-      "id": "layer-report",
-      "label": "Layer\nReport",
-      "help": "Count the map's layers and features, and show the summary in the status bar.",
-      "icon": "stats"
+      "id": "centroids",
+      "name": "Vertex Centroids",
+      "summary": "Adds a point at the mean of each feature's vertices, keeping its attributes.",
+      "toolbox": "AIXM",
+      "params": [
+        { "name": "input", "label": "Input features", "kind": "vectorLayer", "required": true },
+        { "name": "suffix", "label": "Output name suffix", "kind": "text", "default": "centroids" }
+      ]
     },
     {
-      "id": "zoom-largest",
-      "label": "Zoom To\nLargest",
-      "help": "Zoom to the layer with the most features.",
-      "icon": "zoom_full"
-    },
-    {
-      "id": "pin-center",
-      "label": "Pin\nCenter",
-      "help": "Add a point at the centre of the map to a new Pins layer.",
-      "icon": "bookmark",
-      "params": "{\"name\"?: layer name}"
+      "id": "select-by-value",
+      "name": "Select By Value",
+      "summary": "Selects the features whose numeric field compares with a value.",
+      "toolbox": "AIXM",
+      "params": [
+        { "name": "input", "label": "Input features", "kind": "vectorLayer", "required": true },
+        { "name": "field", "label": "Field", "kind": "numericField", "required": true },
+        { "name": "op", "label": "Comparison", "kind": "choice", "choices": ["greater than", "less than", "equal to"], "default": "greater than" },
+        { "name": "value", "label": "Value", "kind": "number", "default": 0 }
+      ]
     }
   ],
   "i18n": {
     "de": {
-      "My Plugin": "Mein Plugin",
-      "Layer\nReport": "Ebenen-\nbericht",
-      "Zoom To\nLargest": "Zur größten\nzoomen",
-      "Pin\nCenter": "Mitte\nmarkieren",
-      "{n} layers with {features} features in all.": "{n} Ebenen mit insgesamt {features} Features.",
-      "The map has no feature layers.": "Die Karte hat keine Feature-Ebenen.",
-      "Zoomed to {name}.": "Auf {name} gezoomt."
+      "Vertex Centroids": "Stützpunkt-Schwerpunkte",
+      "Select By Value": "Nach Wert auswählen",
+      "Input features": "Eingabe-Features",
+      "Output name suffix": "Suffix des Ausgabenamens",
+      "Field": "Feld",
+      "Comparison": "Vergleich",
+      "greater than": "größer als",
+      "less than": "kleiner als",
+      "equal to": "gleich",
+      "Value": "Wert",
+      "{n} centroids": "{n} Schwerpunkte",
+      "{n} of {total} features selected": "{n} von {total} Features ausgewählt"
     }
   }
 }
