@@ -7,23 +7,26 @@ on:
   push:
     tags: ["v*"]
 
+# Only the publish job may write to the repository (its releases); the build runs read-only.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUSTGIS_VERSION: ${{ vars.RUSTGIS_VERSION }}
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Build, check and package
@@ -37,11 +40,28 @@ jobs:
           echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
       - name: Run the plugin in RustGIS
         run: python scripts/smoke.py --cli "$RUSTGIS_CLI"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist/
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          id=$(python -c 'import json; print(json.load(open("plugin.json"))["id"])')
+          # The plugin folder package.py wrote holds the manifest: no checkout needed here.
+          id=$(jq -r .id dist/*/plugin.json)
           version="${GITHUB_REF_NAME#v}"
           package="dist/$id-$version.rgplugin"
           sha=$(sha256sum "$package" | cut -d' ' -f1)
@@ -56,4 +76,4 @@ jobs:
             cat "dist/$id.json"
             echo '```'
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" "$package" "dist/$id.json" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          gh release create "$GITHUB_REF_NAME" "$package" "dist/$id.json" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --repo "$GITHUB_REPOSITORY"
