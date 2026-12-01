@@ -2881,24 +2881,61 @@ fn nested_patches_read_each_position_once() {
     }
 }
 
-#[test]
-fn a_file_of_more_coordinates_than_the_plugin_can_hold_is_refused_with_a_way_out() {
-    let n = 20_000;
-    let list: String = (0..n).map(|i| format!("50 {} ", 10.0 + f64::from(i) * 1e-5)).collect();
+/// A GeoBorder whose line is `list` (positions latitude first).
+fn border(id: &str, list: &str) -> String {
     let body = format!(
-        r#"<aixm:name>DENSE</aixm:name><aixm:border><aixm:Curve gml:id="B1" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:LineStringSegment><gml:posList>{list}</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve></aixm:border>"#
+        r#"<aixm:name>{id}</aixm:name><aixm:border><aixm:Curve gml:id="B{id}" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:LineStringSegment><gml:posList>{list}</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve></aixm:border>"#
     );
-    let bytes = message(&feature("GeoBorder", "g", &[slice("GeoBorder", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]));
+    feature("GeoBorder", id, &[slice("GeoBorder", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)])
+}
+
+#[test]
+fn a_file_dense_with_coordinates_reads_whole_at_the_size_admitted() {
+    // Positions of ten bytes, a GeoBorder's read twice (for the borders that follow it, and for
+    // its own row) and paid for once, at the most memory a file of its size is admitted with: the
+    // allowance holds them once, not twice.
+    let n = 20_000;
+    let list: String = (0..n).map(|i| format!("50.{} 10.{} ", i % 10, i % 7)).collect();
+    let bytes = message(&border("g", &list));
     let planned = bytes.len() * HELD_PER_BYTE;
-    assert!(share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() < n as usize);
-    let e = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap_err().to_string();
-    assert!(e.contains("too many coordinates for the plugin's memory: read a smaller extract"), "{e}");
-    // With room, it is read whole.
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, usize::MAX).unwrap();
+    assert!(share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() < n as usize, "the share alone would run out");
+    assert!(bytes.len() / WRITTEN_POSITION_BYTES < 2 * n as usize, "paid for twice, it would run out");
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap();
     match &layer(&out, "t GeoBorder").features[0].geometry {
         Some(Geometry::Line(l)) => assert_eq!(l[0].len(), n as usize),
         other => panic!("{other:?}"),
     }
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+    // Just past it, it is refused before it is read, with a way out.
+    let e = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned - 1).unwrap_err().to_string();
+    assert!(e.contains("read a smaller extract"), "{e}");
+}
+
+#[test]
+fn coordinates_running_out_leave_the_features_after_out_and_say_how_many() {
+    // Positions of a byte or two each pass what a file of this size is allowed: the features read
+    // before are kept, the one they run out in is kept without the shape, the rest left out.
+    let dense: String = "0 0 ".repeat(40_000);
+    let members =
+        border("first", "50 10 50 11") + &border("dense", &dense) + &border("third", "50 12 50 13") + &border("fourth", "50 14 50 15");
+    let bytes = message(&members);
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, bytes.len() * HELD_PER_BYTE).unwrap();
+    let ds = layer(&out, "t GeoBorder");
+    assert_eq!(ds.features.len(), 2);
+    assert_eq!(value(ds, 0, "identifier"), Value::Text("first".into()));
+    assert!(ds.features[0].geometry.is_some());
+    assert_eq!(value(ds, 1, "identifier"), Value::Text("dense".into()));
+    assert_eq!(ds.features[1].geometry, None);
+    let notes = said(&out);
+    assert!(
+        notes.iter().any(|m| m
+            == "the file writes more coordinates than the plugin's memory holds: they ran out in feature 'dense', which is kept without the shapes past that point, and the 2 features after it are left out: read a smaller extract"),
+        "{notes:?}"
+    );
+    // With room for them, all are read and nothing is said of coordinates.
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, usize::MAX).unwrap();
+    assert_eq!(layer(&out, "t GeoBorder").features.len(), 4);
+    assert!(!said(&out).iter().any(|m| m.contains("coordinates")), "{:?}", said(&out));
 }
 
 #[test]

@@ -797,9 +797,13 @@ struct ShapeNotes {
 struct Shapes {
     budget: usize,
     /// Positions written in the file that may still be read, and whether reading ran out of them
-    /// (the read is then refused: its shapes would pass the plugin's memory).
+    /// (no more shapes are read: they would pass the plugin's memory). Each written position is
+    /// paid for once, when its shape is read for its feature: a shape read again or ahead
+    /// ([`Shapes::quietly`]) isn't paid for again.
     written_left: usize,
     exhausted: bool,
+    /// Whether the shape being read is read [`Shapes::quietly`].
+    quiet: bool,
     /// A system the plugin doesn't read as longitude/latitude a geometry was in (not read), and how many were.
     other_system: Option<String>,
     other_count: usize,
@@ -950,8 +954,12 @@ impl Shapes {
 
     /// A node's own positions (its `pos` and `posList` children, and the `pos` of a point its
     /// `pointProperty` or `pointRep` holds), in order, as lon/lat; not those of shapes nested deeper.
-    /// Each is paid for from [`Shapes::written_left`]: when that runs out, none are read.
+    /// Each is paid for from [`Shapes::written_left`] (but on a quiet read): once that runs out,
+    /// none are read.
     fn positions(&mut self, n: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
+        if self.exhausted {
+            return None;
+        }
         let mut out = Vec::new();
         let own = elements(n).filter(is_gml).filter_map(|c| match local(&c) {
             "pos" | "posList" => Some(c),
@@ -974,11 +982,13 @@ impl Shapes {
             if !v.len().is_multiple_of(dim) {
                 return None;
             }
-            match self.written_left.checked_sub(v.len() / dim) {
-                Some(left) => self.written_left = left,
-                None => {
-                    self.exhausted = true;
-                    return None;
+            if !self.quiet {
+                match self.written_left.checked_sub(v.len() / dim) {
+                    Some(left) => self.written_left = left,
+                    None => {
+                        self.exhausted = true;
+                        return None;
+                    }
                 }
             }
             if dim > 2 && !v.is_empty() {
@@ -1627,11 +1637,14 @@ impl Shapes {
     /// A shape read without saying what it finds: one read again elsewhere (a border or point kept
     /// for the features that name it), or before its feature is known to be drawn from it (a
     /// route segment's ends). The points it adds are paid for all the same, so reading again can't
-    /// add points past the allowance.
+    /// add points past the allowance; the positions written aren't, being paid for when the shape
+    /// is read for its feature.
     fn quietly(&mut self, g: Node) -> Option<Geometry> {
         let kept = (self.assumed_system, self.other_count, self.as_wgs84_count, self.other_system.take(), self.as_wgs84.take());
         let order = (self.assumed_order_count, self.assumed_order.take());
+        let was_quiet = std::mem::replace(&mut self.quiet, true);
         let shape = self.shape(g, &mut ShapeNotes::default());
+        self.quiet = was_quiet;
         (self.assumed_system, self.other_count, self.as_wgs84_count, self.other_system, self.as_wgs84) = kept;
         (self.assumed_order_count, self.assumed_order) = order;
         shape
@@ -2565,6 +2578,9 @@ struct FileNotes {
     foreign: usize,
     /// Slices not read: wrapping or parsing them would pass the file's limits.
     past_limits: usize,
+    /// The feature the written positions ran out in, and the features in force after it, left out.
+    ran_out_in: Option<String>,
+    past_positions: usize,
     not_in_force: usize,
     outside_lifetime: usize,
     no_state: usize,
@@ -2610,6 +2626,14 @@ const _: () = assert!(SHARE_ROWS + SHARE_DENSE + SHARE_PATHS + SHARE_WRAP + SHAR
 fn share(planned: usize, sixteenths: usize) -> usize {
     planned / 16 * sixteenths
 }
+
+/// The fewest bytes of the file a position read is allowed for: the written positions' allowance
+/// is the larger of its share of [`PLANNED`] and one position for each of these bytes, so a file
+/// whose positions are written with a few decimals ("52.3612 13.4912 ", 16 bytes) reads whole at
+/// any size [`HELD_PER_BYTE`] admits. Read at 16 bytes each, positions hold at most twice the bytes
+/// they are written in, within the three [`HELD_PER_BYTE`] sets aside for everything a read holds.
+/// A file of shorter positions may run out of them: the features past that are left out, and said.
+const WRITTEN_POSITION_BYTES: usize = 8;
 
 /// The largest file read: what RustGIS hands a plugin's `file` parameter.
 pub const MAX_FILE_BYTES: usize = 64 << 20;
@@ -2781,7 +2805,7 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     let coord = std::mem::size_of::<Coord>();
     let mut shapes = Shapes {
         budget: text.len().clamp(MIN_ADDED_POINTS, MAX_ADDED_POINTS).min(share(planned, SHARE_ADDED) / coord),
-        written_left: share(planned, SHARE_WRITTEN) / coord,
+        written_left: (text.len() / WRITTEN_POSITION_BYTES).max(share(planned, SHARE_WRITTEN) / coord),
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
     };
@@ -2863,6 +2887,11 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
                 continue;
             }
         };
+        // Once the written positions have run out, no more features are read.
+        if shapes.exhausted {
+            notes.past_positions += 1;
+            continue;
+        }
         // Its slices in force, each parsed on its own with the namespaces in scope where it is
         // written: the text parsed again is the slices', not their members'.
         let wanted: Vec<&Slice> = std::iter::once(&base).chain(changes.iter()).collect();
@@ -2969,8 +2998,9 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
                 shapeless.push((kind.to_string(), row, temporary, snapshot, layers.feature.clone(), w));
             }
         }
-        if shapes.exhausted {
-            return Err(DataError::Format(format!("{file_name}: too many coordinates for the plugin's memory: read a smaller extract")));
+        // The feature they ran out in keeps the shapes read before.
+        if shapes.exhausted && notes.ran_out_in.is_none() {
+            notes.ran_out_in = Some(id.clone());
         }
     }
     // Features with nothing to draw: in their kind's layer when it has one, else a table of their
@@ -3609,6 +3639,16 @@ fn finish(
         "not read: reading them would pass the limits the file's size sets",
     );
     say(&mut file, layers.rows_over, "row", "rows", "past the memory the file's size allows left out");
+    if let Some(id) = &notes.ran_out_in {
+        let after = match notes.past_positions {
+            1 => "the 1 feature after it is left out".to_string(),
+            n => format!("the {n} features after it are left out"),
+        };
+        file.messages.push(format!(
+            "the file writes more coordinates than the plugin's memory holds: they ran out in feature '{}', which is kept without the shapes past that point, and {after}: read a smaller extract",
+            quoted(bare_id(id).as_ref())
+        ));
+    }
     say(&mut file, index.links, "member", "members", "of the message only point elsewhere (xlink:href) and weren't followed");
     say(&mut file, notes.foreign, "element", "elements", "of members that aren't AIXM features (another schema's) not read");
     say(&mut file, index.empty, "member", "members", "of the message hold nothing");
