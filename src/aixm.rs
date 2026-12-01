@@ -3,7 +3,7 @@
 //!
 //! A feature is its kind and identifier, a UUID being the same in either case, with `urn:uuid:` or
 //! not. An AIXM feature is a series of time slices, each valid for a period. The reader builds each
-//! feature's state at one effective date (today unless one is given), following the AIXM
+//! feature's state at one effective date (the date asked), following the AIXM
 //! Temporality Concept (EUROCONTROL/FAA, version 1.1, on the AIXM wiki): of the slices with the same
 //! interpretation and sequence number, the highest correction number holds; a slice whose
 //! `validTime` is empty (`nilReason="inapplicable"`) is canceled; the BASELINE in force at the date
@@ -81,6 +81,9 @@ const GEODESIC_STEP_M: f64 = 10_000.0;
 const MAX_GEODESIC_POINTS: usize = 1000;
 /// Points arcs and geodesics may add whatever the file's size.
 const MIN_ADDED_POINTS: usize = 1_000_000;
+/// Most points arcs and geodesics may add whatever the file's size: 64 MB of coordinates in the
+/// plugin's 512 MB, more than the GeoJSON returned holds ([`crate::output::MAX_REPLY_BYTES`]).
+const MAX_ADDED_POINTS: usize = 4_000_000;
 /// The longest radius read, in meters: past a quarter of the Earth's circumference no airspace
 /// is drawn by its center.
 const MAX_RADIUS_M: f64 = 10_000_000.0;
@@ -2376,7 +2379,7 @@ struct FileNotes {
 }
 
 /// Reads an AIXM message into a layer per feature kind (and per geometry property, for kinds with
-/// several), at the effective date `opts.at` (today when not given). Members are found
+/// several), at the effective date `opts.at` (which must be given). Members are found
 /// first in one pass over the text, then read one at a time.
 pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Dataset, ReadReport)>> {
     read_within(file_name, bytes, opts, MIN_ROW_BYTES * 4, PLANNED)
@@ -2540,7 +2543,7 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     }));
     let mut layers = Layers { bytes_left: text.len().saturating_mul(4).max(MIN_ROW_BYTES).min(planned), ..Layers::default() };
     let mut shapes = Shapes {
-        budget: text.len().max(MIN_ADDED_POINTS),
+        budget: text.len().clamp(MIN_ADDED_POINTS, MAX_ADDED_POINTS),
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
     };
@@ -3397,7 +3400,7 @@ fn finish(
         "without an srsName read as urn:ogc:def:crs:EPSG::4326 (latitude first)",
     );
     if budget_spent {
-        file.messages.push("arcs and geodesics added more points than the file's size allows: the rest were drawn with fewer points");
+        file.messages.push("arcs and geodesics added more points than the file's size (or the plugin's memory) allows: the rest were drawn with fewer points");
     }
     let mut kinds_with_labels: HashMap<String, usize> = HashMap::default();
     for l in &layers.list {
