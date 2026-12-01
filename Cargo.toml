@@ -15,7 +15,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rustgis-plugin = { git = "https://github.com/opengeos/rustgis-plugins" }
+# Pinned to the commit Cargo.lock uses: a moving branch would change the SDK under a release.
+rustgis-plugin = { git = "https://github.com/opengeos/rustgis-plugins", rev = "efd5d07f11247df2677fbd878a108f4c0fde53dc" }
 # The geodesic problems on the WGS 84 ellipsoid (Karney's algorithms), as RustGIS solves them.
 geographiclib-rs = { version = "0.2", default-features = false }
 # Finding a message's members without a tree, then each member parsed on its own.

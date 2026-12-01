@@ -78,7 +78,7 @@ dependencies = [
 [[package]]
 name = "rustgis-plugin"
 version = "0.1.0"
-source = "git+https://github.com/opengeos/rustgis-plugins#efd5d07f11247df2677fbd878a108f4c0fde53dc"
+source = "git+https://github.com/opengeos/rustgis-plugins?rev=efd5d07f11247df2677fbd878a108f4c0fde53dc#efd5d07f11247df2677fbd878a108f4c0fde53dc"
 dependencies = [
  "serde_json",
 ]
