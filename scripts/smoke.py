@@ -5,7 +5,8 @@
 
 Run scripts/package.py first. RustGIS must load the plugin and list its commands. Each tool
 runs with its defaults (layer parameters get a sample layer of the right kind, field
-parameters one of its fields) and must succeed. Each command that needs no parameters runs too;
+parameters one of its fields, and the parameters in FIXTURES the values given there) and must
+succeed; a tool with a fixture must also return at least one layer or table. Each command that needs no parameters runs too;
 a failure there is reported but only fails the run with --strict, since a command may need a
 selection or a layer the sample doesn't have. This is what the registry's CI runs.
 """
@@ -25,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # A sample layer for each layer kind, and a field of it.
 SAMPLE = {"polygonLayer": "Countries", "pointLayer": "Cities", "vectorLayer": "Countries", "layer": "Countries"}
 FIELDS = {"field": "name", "numericField": "pop_est"}
+# Values for tools' parameters that have no default: a file from tests/data, an effective date.
+FIXTURES = {"read-aixm": {"file": str(ROOT / "tests" / "data" / "donlon-aixm.xml"), "at": "2026-01-15"}}
 
 
 def run(cli: str, folder: Path, cmds: list[str], plugins_dir: str) -> subprocess.CompletedProcess:
@@ -87,8 +90,11 @@ def main() -> int:
                 failures += args.strict
         for t in manifest.get("tools", []):
             params, skip = {}, False
+            fixture = FIXTURES.get(t["id"], {})
             for p in t.get("params", []):
-                if p["kind"] in SAMPLE:
+                if p["name"] in fixture:
+                    params[p["name"]] = fixture[p["name"]]
+                elif p["kind"] in SAMPLE:
                     params[p["name"]] = SAMPLE[p["kind"]]
                 elif p["kind"] in FIELDS:
                     params[p["name"]] = FIELDS[p["kind"]]
@@ -98,7 +104,18 @@ def main() -> int:
                 print(f"   tool {t['id']}: skipped (a required parameter has no default)")
                 continue
             r = run(args.cli, folder, ["gp.run=" + json.dumps({"tool": f"plugin:{plugin_id}/{t['id']}", "params": params})], plugins_dir)
-            if r.returncode == 0:
+            if r.returncode == 0 and fixture:
+                try:
+                    out = json.loads(r.stdout)
+                except json.JSONDecodeError:
+                    out = {}
+                added = len(out.get("layers", [])) + len(out.get("tables", []))
+                if added:
+                    print(f"   tool {t['id']}: ok ({len(out.get('layers', []))} layers, {len(out.get('tables', []))} tables)")
+                else:
+                    print(f"error: tool {t['id']} returned no layers or tables: {r.stdout.strip()[:500]}")
+                    failures += 1
+            elif r.returncode == 0:
                 print(f"   tool {t['id']}: ok")
             else:
                 print(f"error: tool {t['id']} failed: {r.stderr.strip()}")
