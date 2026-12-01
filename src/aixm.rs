@@ -5,11 +5,13 @@
 //! not. An AIXM feature is a series of time slices, each valid for a period. The reader builds each
 //! feature's state at one effective date (the date asked), following the AIXM
 //! Temporality Concept (EUROCONTROL/FAA, version 1.1, on the AIXM wiki): of the slices with the same
-//! interpretation and sequence number, the highest correction number holds; a slice whose
+//! interpretation and sequence number, the highest correction number holds (one with no sequence
+//! number is its own, corrected by none); a slice whose
 //! `validTime` is empty (`nilReason="inapplicable"`) is canceled; the BASELINE in force at the date
 //! is the feature's state, a PERMDELTA in force since it changes it, and the TEMPDELTAs in force at
 //! the date overlay it, each property they hold replacing all of that property's values (`nil`
-//! removing them). A validity period includes its start and excludes its end. Features not in force
+//! removing them). With no BASELINE in force, a PERMDELTA made at or after the end of the latest one
+//! and by the date changes that one, its state open-ended. A validity period includes its start and excludes its end. Features not in force
 //! at the date, withdrawn before it (`featureLifetime`) or with only changes and no state are left
 //! out and counted, as are those with a slice that may apply then whose validity can't be read. A
 //! feature with no BASELINE is shown as its nearest SNAPSHOT, without changes over it (it already
@@ -356,7 +358,8 @@ struct Slice {
     /// The namespaces in scope there: an index into the read's scopes (0, the root's).
     scope: usize,
     kind: Interpretation,
-    sequence: u64,
+    /// Its sequence number; `None` when it gives none, when it competes with no other slice.
+    sequence: Option<u64>,
     correction: u64,
     /// Valid from (included) and until (excluded). An instant for a PERMDELTA or SNAPSHOT, which has no
     /// end; but a PERMDELTA wrongly given a period has one, infinite when it is open or can't be read.
@@ -417,8 +420,9 @@ fn may_be_made(s: &Slice, from: f64, to: f64) -> bool {
 /// Each feature's state at `t`.
 fn state_at(slices: &[Slice], t: f64) -> State {
     // Of slices alike in interpretation and sequence number, the highest correction holds (the
-    // later in the file on a tie).
-    let mut held: BTreeMap<(u8, u64), &Slice> = BTreeMap::new();
+    // later in the file on a tie). A slice with no sequence number corrects none and is corrected
+    // by none: it is its own entry, keyed by where it is written.
+    let mut held: BTreeMap<(u8, bool, u64), &Slice> = BTreeMap::new();
     // SNAPSHOTs have no sequence or correction number: each is its own instant, all kept.
     let mut snapshots: Vec<&Slice> = Vec::new();
     for s in slices {
@@ -426,7 +430,10 @@ fn state_at(slices: &[Slice], t: f64) -> State {
             snapshots.push(s);
             continue;
         }
-        let key = (s.kind as u8, s.sequence);
+        let key = match s.sequence {
+            Some(n) => (s.kind as u8, true, n),
+            None => (s.kind as u8, false, s.range.0 as u64),
+        };
         match held.get(&key) {
             Some(h) if h.correction > s.correction => {}
             _ => {
@@ -453,10 +460,27 @@ fn state_at(slices: &[Slice], t: f64) -> State {
     {
         return State::Unreadable;
     }
-    let (base, snapshot) = match base {
-        Some(b) => (b, false),
-        None if of(Interpretation::Baseline).chain(unread_of(Interpretation::Baseline)).next().is_some() => return State::NotInForce,
-        None => {
+    // With none in force, the latest BASELINE ended by the date still holds when a PERMDELTA starts at
+    // or after its end and by the date: the change makes the feature's next state, whose BASELINE
+    // the file may not give (in the Temporality Concept a permanent change holds until the next).
+    let ended = |s: &Slice| s.end.is_some_and(|e| e <= t);
+    let closed = || {
+        of(Interpretation::Baseline).filter(|s| ended(s)).max_by(|a, b| {
+            a.end.unwrap_or(f64::NEG_INFINITY).total_cmp(&b.end.unwrap_or(f64::NEG_INFINITY)).then(a.range.0.cmp(&b.range.0))
+        })
+    };
+    let carried = base.is_none().then(closed).flatten().filter(|b| {
+        let from = b.end.unwrap_or(f64::INFINITY);
+        of(Interpretation::PermDelta).any(|p| p.begin.is_some_and(|pb| pb >= from && pb <= t))
+            || unread_of(Interpretation::PermDelta).any(|p| may_be_made(p, from, t))
+    });
+    let (base, snapshot, carried) = match (base, carried) {
+        (Some(b), _) => (b, false, false),
+        (None, Some(b)) => (b, false, true),
+        (None, None) if of(Interpretation::Baseline).chain(unread_of(Interpretation::Baseline)).next().is_some() => {
+            return State::NotInForce;
+        }
+        (None, None) => {
             // A SNAPSHOT is a state at its own instant: the one nearest before the date, else the
             // earliest after it.
             let snap = of(Interpretation::Snapshot)
@@ -474,7 +498,7 @@ fn state_at(slices: &[Slice], t: f64) -> State {
                 return State::Unreadable;
             }
             match snap {
-                Some(s) => (s, true),
+                Some(s) => (s, true, false),
                 None if live.is_empty() && unread.is_empty() && !slices.is_empty() => return State::Canceled,
                 None => return State::OnlyChanges,
             }
@@ -523,7 +547,12 @@ fn state_at(slices: &[Slice], t: f64) -> State {
     temps.sort_by(by_start);
     let temporary = temps.len();
     changes.extend(temps);
-    State::Use { base: base.clone(), changes, snapshot, temporary, skipped: false }
+    let mut base = base.clone();
+    if carried {
+        // The state goes on past the BASELINE's end, until a later slice says otherwise.
+        base.end = None;
+    }
+    State::Use { base, changes, snapshot, temporary, skipped: false }
 }
 
 /// What the first pass found wrong with a slice.
@@ -556,11 +585,11 @@ fn slice_of(s: Node, range: (usize, usize), scope: usize, trouble: &mut SliceTro
     // A number that isn't one is read as 0 and counted.
     let unread_number = std::cell::Cell::new(false);
     let number = |name: &str| match child(s, name).map(|n| text_of(&n)) {
-        Some(t) if !t.is_empty() => t.parse::<u64>().unwrap_or_else(|_| {
+        Some(t) if !t.is_empty() => Some(t.parse::<u64>().unwrap_or_else(|_| {
             unread_number.set(true);
             0
-        }),
-        _ => 0,
+        })),
+        _ => None,
     };
     let empty = std::cell::Cell::new(0);
     let (mut begin, mut end, mut canceled) = (None, None, false);
@@ -632,7 +661,7 @@ fn slice_of(s: Node, range: (usize, usize), scope: usize, trouble: &mut SliceTro
         begin = None;
         end = (kind == Interpretation::PermDelta).then_some(f64::INFINITY);
     }
-    let (sequence, correction) = (number("sequenceNumber"), number("correctionNumber"));
+    let (sequence, correction) = (number("sequenceNumber"), number("correctionNumber").unwrap_or(0));
     trouble.numbers += usize::from(unread_number.get());
     // A PERMDELTA applies from its instant and a SNAPSHOT is a state at its: one without can't be
     // placed (TS_002, TS_004).

@@ -2509,3 +2509,73 @@ fn a_correction_left_out_at_the_limits_withholds_its_feature() {
     let ds = layer(&out, "t DesignatedPoint");
     assert!((0..ds.features.len()).any(|i| value(ds, i, "name") == Value::Text("C11".into())), "{:?}", said(&out));
 }
+
+fn unnumbered(s: String) -> String {
+    let start = s.find("<aixm:sequenceNumber>").unwrap_or(0);
+    let end = s.find("</aixm:correctionNumber>").map_or(start, |e| e + "</aixm:correctionNumber>".len());
+    format!("{}{}", &s[..start], &s[end..])
+}
+
+#[test]
+fn slices_with_no_sequence_number_are_each_their_own() {
+    // Two BASELINEs one after the other, neither numbered: each holds in its own period.
+    let bytes = message(&point(
+        "a",
+        &[
+            unnumbered(baseline(1, 0, "2020-01-01T00:00:00Z", Some("2025-01-01T00:00:00Z"), "OLD")),
+            unnumbered(baseline(1, 0, "2025-01-01T00:00:00Z", None, "NEW")),
+        ],
+    ));
+    assert_eq!(names(&bytes, "2022-06-01").0, [Value::Text("OLD".into())]);
+    assert_eq!(names(&bytes, "2026-01-15").0, [Value::Text("NEW".into())]);
+    // Two TEMPDELTAs in force, neither numbered: each applies its own property.
+    let temp = |body: &str| unnumbered(change("TEMPDELTA", 1, &period("2026-01-01T00:00:00Z", Some("2026-02-01T00:00:00Z")), body));
+    let bytes = message(&point(
+        "a",
+        &[
+            baseline(1, 0, "2025-01-01T00:00:00Z", None, "BASE"),
+            temp("<aixm:designator>TEMP1</aixm:designator>"),
+            temp("<aixm:type>OTHER</aixm:type>"),
+        ],
+    ));
+    let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap();
+    let ds = layer(&out, "t DesignatedPoint");
+    assert_eq!(value(ds, 0, "designator"), Value::Text("TEMP1".into()));
+    assert_eq!(value(ds, 0, "type"), Value::Text("OTHER".into()));
+    assert_eq!(value(ds, 0, "name"), Value::Text("BASE".into()));
+    // Numbered alike, the higher correction still holds over the other.
+    let bytes = message(&point(
+        "a",
+        &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "FIRST"), baseline(1, 1, "2025-01-01T00:00:00Z", None, "CORRECTED")],
+    ));
+    assert_eq!(names(&bytes, "2026-01-15").0, [Value::Text("CORRECTED".into())]);
+}
+
+#[test]
+fn a_permdelta_after_a_closed_baseline_changes_it_from_its_instant() {
+    let closed = baseline(1, 0, "2020-01-01T00:00:00Z", Some("2025-01-01T00:00:00Z"), "OLD");
+    let renamed = change("PERMDELTA", 2, &instant("2025-01-01T00:00:00Z"), "<aixm:name>RENAMED</aixm:name>");
+    let (got, notes) = names(&message(&point("a", &[closed.clone(), renamed])), "2026-01-15");
+    assert_eq!(got, [Value::Text("RENAMED".into())]);
+    assert!(!notes.iter().any(|m| m.contains("not in force")), "{notes:?}");
+    // Its state goes on: no end of validity is shown.
+    let out = read(
+        "t.xml",
+        &message(&point("a", &[closed.clone(), change("PERMDELTA", 2, &instant("2025-01-01T00:00:00Z"), "")])),
+        &at("2026-01-15"),
+    )
+    .unwrap();
+    assert_eq!(value(layer(&out, "t DesignatedPoint"), 0, "validTo"), Value::Null);
+    // A PERMDELTA that ends the feature's lifetime withdraws it, and says so.
+    let lifetime = r#"<aixm:featureLifetime><gml:TimePeriod gml:id="l"><gml:beginPosition>2020-01-01T00:00:00Z</gml:beginPosition><gml:endPosition>2025-01-01T00:00:00Z</gml:endPosition></gml:TimePeriod></aixm:featureLifetime>"#;
+    let withdrawal = change("PERMDELTA", 2, &instant("2025-01-01T00:00:00Z"), lifetime);
+    let kept = point("k", &[baseline(1, 0, "2020-01-01T00:00:00Z", None, "KEPT")]);
+    let (got, notes) = names(&message(&(point("a", &[closed.clone(), withdrawal]) + &kept)), "2026-01-15");
+    assert_eq!(got, [Value::Text("KEPT".into())]);
+    assert!(notes.iter().any(|m| m.starts_with("1 feature withdrawn by")), "{notes:?}");
+    assert!(!notes.iter().any(|m| m.contains("not in force")), "{notes:?}");
+    // With no change after it, a closed BASELINE is still not in force.
+    let (got, notes) = names(&message(&(point("a", &[closed]) + &kept)), "2026-01-15");
+    assert_eq!(got, [Value::Text("KEPT".into())]);
+    assert!(notes.iter().any(|m| m.starts_with("1 feature not in force")), "{notes:?}");
+}
