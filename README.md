@@ -228,6 +228,14 @@ its start angle is the lower ("Item E - Geometrical and geographical data"). Geo
 (OGC 07-036) as the AIXM GML profile allows it (OGC 12-028r1). I followed those, not any other
 project's code.
 
+## Credentials
+
+Never put credentials in this repository, a project file or a plugin parameter: no FAA client
+ids or secrets, passwords, tokens, keys or certificates. Keep them in your operating system's
+secret store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux).
+`.gitignore` leaves out the usual credential files, and CI scans every commit with
+[gitleaks](https://github.com/gitleaks/gitleaks) and fails if it finds one.
+
 ## License
 
 Apache-2.0. The reader and the helpers it uses come from RustGIS (Apache-2.0), and the packaging
