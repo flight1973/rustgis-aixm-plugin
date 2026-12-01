@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build, check and package
-        run: python scripts/package.py --tag "$GITHUB_REF_NAME"
+        run: python plugins/aixm-web/scripts/package.py --tag "$GITHUB_REF_NAME"
       - name: Download rustgis-cli
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,7 +39,7 @@ jobs:
           tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
           echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
       - name: Run the plugin in RustGIS
-        run: python scripts/smoke.py --cli "$RUSTGIS_CLI"
+        run: python plugins/aixm-web/scripts/smoke.py --cli "$RUSTGIS_CLI"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release
@@ -61,7 +61,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The plugin folder package.py wrote holds the manifest: no checkout needed here.
-          id=$(jq -r .id dist/*/plugin.json)
+          id=$(jq -r .id dist/aixm-web/plugin.json)
           version="${GITHUB_REF_NAME#v}"
           package="dist/$id-$version.rgplugin"
           sha=$(sha256sum "$package" | cut -d' ' -f1)

@@ -39,12 +39,12 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: |
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -p aixm-reader -p aixm-web -- -D warnings
       - name: Unit tests
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: Build, check and package
-        run: python scripts/package.py
+        run: python plugins/aixm-web/scripts/package.py
       - name: Download rustgis-cli
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,7 +53,7 @@ jobs:
           tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
           echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
       - name: Run the plugin in RustGIS
-        run: python scripts/smoke.py --cli "$RUSTGIS_CLI"
+        run: python plugins/aixm-web/scripts/smoke.py --cli "$RUSTGIS_CLI"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: plugin

@@ -1,0 +1,18 @@
+[package]
+name = "aixm-reader"
+version = "0.1.0"
+description = "Reads AIXM 5.1, 5.1.1 and 5.2 messages into layers at an effective date, for the RustGIS AIXM plugins"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No plugin interface here: it builds for wasm32-unknown-unknown and natively alike.
+[dependencies]
+geographiclib-rs.workspace = true
+quick-xml.workspace = true
+roxmltree.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

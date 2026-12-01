@@ -1,0 +1,22 @@
+[package]
+# The crate's name doesn't matter to RustGIS (the plugin's id is in plugin.json).
+name = "aixm-web"
+version = "0.1.0"
+description = "A RustGIS WebAssembly plugin that reads AIXM 5.1, 5.1.1 and 5.2 messages"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A plugin is a WebAssembly module: build it with
+#   cargo build --release --target wasm32-unknown-unknown -p aixm-web
+# ("rlib" too, so `cargo test` runs the unit tests on your own computer.)
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aixm-reader = { path = "../../crates/aixm-reader" }
+rustgis-plugin.workspace = true
+
+[lints]
+workspace = true

@@ -3,12 +3,20 @@
 version = 4
 
 [[package]]
-name = "aixm"
+name = "aixm-reader"
 version = "0.1.0"
 dependencies = [
  "geographiclib-rs",
  "quick-xml",
  "roxmltree",
+ "serde_json",
+]
+
+[[package]]
+name = "aixm-web"
+version = "0.1.0"
+dependencies = [
+ "aixm-reader",
  "rustgis-plugin",
 ]
 

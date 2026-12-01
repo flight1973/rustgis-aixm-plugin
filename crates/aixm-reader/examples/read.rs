@@ -19,7 +19,7 @@ fn main() {
         }
     };
     let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("message.xml").to_string();
-    let opts = match aixm::aixm::Options::at_text(&at) {
+    let opts = match aixm_reader::aixm::Options::at_text(&at) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("{e}");
@@ -27,7 +27,7 @@ fn main() {
         }
     };
     let start = std::time::Instant::now();
-    let read = match aixm::aixm::read(&name, &bytes, &opts) {
+    let read = match aixm_reader::aixm::read(&name, &bytes, &opts) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -39,7 +39,7 @@ fn main() {
         println!("{}: {} rows", ds.name, ds.features.len());
     }
     let start = std::time::Instant::now();
-    let out = aixm::output::tool_output(read);
+    let out = aixm_reader::output::tool_output(read);
     let output_time = start.elapsed();
     let start = std::time::Instant::now();
     let text = out.to_string();

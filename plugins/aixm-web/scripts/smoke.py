@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Runs the packaged plugin in rustgis-cli, on RustGIS's World Atlas sample.
+"""Runs the packaged AIXM (Web) plugin in rustgis-cli, on RustGIS's World Atlas sample.
 
-    python scripts/smoke.py [--cli path/to/rustgis-cli] [--strict]
+    python plugins/aixm-web/scripts/smoke.py [--cli path/to/rustgis-cli] [--strict]
 
-Run scripts/package.py first. RustGIS must load the plugin and list its commands. Each tool
+Run plugins/aixm-web/scripts/package.py first. RustGIS must load the plugin and list its commands. Each tool
 runs with its defaults (layer parameters get a sample layer of the right kind, field
 parameters one of its fields, and the parameters in FIXTURES the values given there) and must
 succeed; a tool with a fixture must also return at least one layer or table. Each command that needs no parameters runs too;
@@ -23,11 +23,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+REPO = ROOT.parent.parent
+DATA = REPO / "crates" / "aixm-reader" / "tests" / "data"
 # A sample layer for each layer kind, and a field of it.
 SAMPLE = {"polygonLayer": "Countries", "pointLayer": "Cities", "vectorLayer": "Countries", "layer": "Countries"}
 FIELDS = {"field": "name", "numericField": "pop_est"}
-# Values for tools' parameters that have no default: a file from tests/data, an effective date.
-FIXTURES = {"read-aixm": {"file": str(ROOT / "tests" / "data" / "donlon-aixm.xml"), "at": "2026-01-15"}}
+# Values for tools' parameters that have no default: a file from the reader's tests/data, an
+# effective date. (The registry's smoke test has none, so it skips read-aixm: this one runs it.)
+FIXTURES = {"read-aixm": {"file": str(DATA / "donlon-aixm.xml"), "at": "2026-01-15"}}
 
 
 def run(cli: str, folder: Path, cmds: list[str], plugins_dir: str) -> subprocess.CompletedProcess:
@@ -61,9 +64,9 @@ def main() -> int:
     args = ap.parse_args()
     manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
     plugin_id = manifest["id"]
-    folder = ROOT / "dist" / plugin_id
+    folder = REPO / "dist" / plugin_id
     if not (folder / "plugin.json").is_file():
-        print("error: no dist/<id>/: run python scripts/package.py first", file=sys.stderr)
+        print(f"error: no dist/{plugin_id}/: run python plugins/aixm-web/scripts/package.py first", file=sys.stderr)
         return 1
     failures = 0
     with tempfile.TemporaryDirectory() as plugins_dir:

@@ -8,7 +8,7 @@
 //! `ToolOutput` and `geojson` helpers, which copy what they are given (the `json!` macro
 //! serializes a value it holds): that would double the reply's memory and the fuel it takes.
 
-use rustgis_plugin::{Map, Value as Json};
+use serde_json::{Map, Value as Json};
 
 use crate::model::{Coord, Dataset, Geometry, GeometryType, ReadReport, Value};
 
@@ -227,7 +227,7 @@ fn geometry(g: &Geometry) -> Json {
 mod tests {
     use super::*;
     use crate::model::{Field, FieldType};
-    use rustgis_plugin::json;
+    use serde_json::json;
 
     fn dataset(name: &str, rows: usize) -> Dataset {
         let mut ds = Dataset::new(

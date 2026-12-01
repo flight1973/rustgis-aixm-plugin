@@ -1,27 +1,20 @@
-//! AIXM: reads AIXM 5.1, 5.1.1 and 5.2 messages (and the FAA's NASR subscriber files of AIXM 5.1)
-//! into RustGIS, a layer per feature kind, each feature as it is on an effective date.
+//! AIXM (Web): reads AIXM 5.1, 5.1.1 and 5.2 messages (and the FAA's NASR subscriber files of AIXM
+//! 5.1) into RustGIS, a layer per feature kind, each feature as it is on an effective date. The
+//! WebAssembly plugin, sandboxed: it runs in the desktop app, on the command line and in the web app.
 //!
 //! One tool, `read-aixm`, takes the message as a `file` parameter (RustGIS hands it over in the
 //! request, at most 64 MB) and the effective date as text, and returns the layers and tables the
-//! reader gives ([`aixm::read`]) as GeoJSON, with everything the read left out or approximated in
-//! its messages.
+//! shared reader gives ([`aixm_reader::aixm::read`]) as GeoJSON, with everything the read left out
+//! or approximated in its messages.
 //!
 //! ```text
-//! rustgis-cli run --plugin dist/aixm \
-//!   --cmd 'gp.run={"tool": "plugin:aixm/read-aixm", "params": {"file": "donlon.xml", "at": "2026-01-15"}}'
+//! rustgis-cli run --no-plugins --plugin dist/aixm-web --sample \
+//!   --cmd 'gp.run={"tool": "plugin:aixm-web/read-aixm", "params": {"file": "donlon.xml", "at": "2026-01-15"}}'
 //! ```
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-pub mod aixm;
-mod crs;
-mod fasthash;
-mod geo;
-pub mod model;
-pub mod output;
-mod time;
-mod xml;
-
+use aixm_reader::{aixm, output};
 use rustgis_plugin::{Kind, Request, Value};
 
 fn handle(req: Request) -> Result<Value, String> {
@@ -169,8 +162,8 @@ mod tests {
         }
     }
 
-    const DONLON: &[u8] = include_bytes!("../tests/data/donlon-aixm.xml");
-    const DFS: &[u8] = include_bytes!("../tests/data/dfs-airspace-aixm.xml");
+    const DONLON: &[u8] = include_bytes!("../../../crates/aixm-reader/tests/data/donlon-aixm.xml");
+    const DFS: &[u8] = include_bytes!("../../../crates/aixm-reader/tests/data/dfs-airspace-aixm.xml");
 
     /// Each layer or table the tool returns: its name, and its rows' geometry types.
     fn returned(out: &Value, kind: &str) -> Vec<(String, Vec<String>)> {
