@@ -13,7 +13,7 @@
   "tools": [
     {
       "id": "read-aixm",
-      "name": "Read AIXM",
+      "name": "Read AIXM (Web)",
       "summary": "Adds the features of an AIXM message as they are on an effective date: a layer per feature kind, with every value they hold.",
       "toolbox": "AIXM",
       "params": [
