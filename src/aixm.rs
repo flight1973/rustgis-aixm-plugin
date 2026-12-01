@@ -1617,11 +1617,12 @@ impl Shapes {
             let mut pn = ShapeNotes::default();
             // A patch lost to a border by reference is said as that; beside one drawn, counted too.
             let outer = elements(p).find(|c| local(c) == "exterior").and_then(|b| self.ring(b, &mut pn));
+            // One lost to a radius with no unit is said as that alone.
             let Some(outer) = outer else {
-                if pn.referenced + pn.border_allowance + pn.border_unusable == 0 {
-                    pn.rings_lost += 1;
-                } else {
+                if pn.referenced + pn.border_allowance + pn.border_unusable > 0 {
                     lost_to_border += 1;
+                } else if !pn.radius_unit {
+                    pn.rings_lost += 1;
                 }
                 notes.absorb(pn.losses_only());
                 continue;
@@ -1647,9 +1648,10 @@ impl Shapes {
                     None => hole_lost = true,
                 }
             }
-            // The patch left out for its hole is counted, whatever lost the hole (said too).
+            // The patch left out for its hole is counted, whatever lost the hole (said too), but for
+            // a radius with no unit: the patch is said as that alone.
             if hole_lost {
-                pn.rings_lost += 1;
+                pn.rings_lost += usize::from(!pn.radius_unit);
                 notes.absorb(pn.losses_only());
             } else {
                 notes.absorb(pn);

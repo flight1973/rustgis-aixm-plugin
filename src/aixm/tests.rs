@@ -2762,6 +2762,11 @@ fn on_arc_only(c: Coord, center: Coord) -> bool {
 fn a_radius_with_no_unit_leaves_its_ring_undrawn_and_says_so() {
     let out = read("t.xml", &arc_with("<gml:radius>25.0</gml:radius>", "-90.0", "137.0"), &at("2026-01-15")).unwrap();
     assert_eq!(layer(&out, "t Airspace").features[0].geometry, None);
+    // One notice of the ring, not also one of a ring left out.
+    let of_the_ring = |out: &[(Dataset, ReadReport)]| {
+        said(out).into_iter().filter(|m| m.contains("radius gives no unit") || m.contains("surface patch")).collect::<Vec<_>>()
+    };
+    assert_eq!(of_the_ring(&out).len(), 1, "{:?}", said(&out));
     assert!(
         said(&out).iter().any(|m| m.contains("1 feature has an arc by its center whose radius gives no unit (uom)")),
         "{:?}",
