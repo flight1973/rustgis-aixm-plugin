@@ -2960,6 +2960,31 @@ fn file_text_in_messages_is_shown_safely_and_cut() {
 }
 
 #[test]
+fn long_names_cut_alike_stay_apart_and_are_said() {
+    let (a, b) = (format!("p{}a", "q".repeat(300)), format!("p{}b", "q".repeat(300)));
+    let body = format!("{}<aixm:{a}>1</aixm:{a}><aixm:{b}>2</aixm:{b}>", named_point("P"));
+    let bytes = message(&point("a", &[slice("DesignatedPoint", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]));
+    let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap();
+    let ds = layer(&out, "t DesignatedPoint");
+    let cut = clean(&a, MAX_NAME);
+    assert_eq!(value(ds, 0, &cut), Value::Int(1));
+    assert_eq!(value(ds, 0, &format!("{cut}2")), Value::Int(2));
+    assert!(
+        said(&out).iter().any(|m| m == &format!("t DesignatedPoint: 2 columns' names, made from the file's names, are cut at {MAX_NAME} characters (\"…\"), with a number after them where they would be another's")),
+        "{:?}",
+        said(&out)
+    );
+    // The same long name on another row is the same column; names within the length aren't said.
+    let short = format!("{}<aixm:short>3</aixm:short>", named_point("P"));
+    let bytes = message(&point("a", &[slice("DesignatedPoint", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &short)]));
+    let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap();
+    assert!(!said(&out).iter().any(|m| m.contains("cut at")), "{:?}", said(&out));
+    let mut l = Layer::default();
+    assert_eq!((l.column(&a, true), l.column(&b, true), l.column(&a, true)), (Some(0), Some(1), Some(0)));
+    assert_eq!(l.shortened, 2);
+}
+
+#[test]
 fn names_from_the_file_are_kept_to_a_length_and_paths_are_left_off() {
     let tag = format!("p{}", "q".repeat(300));
     let body = format!("{}<aixm:{tag}>1</aixm:{tag}>", named_point("P"));

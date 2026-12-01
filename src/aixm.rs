@@ -1876,6 +1876,9 @@ struct Layer {
     over_bytes: usize,
     /// Values of properties past the column cap, or nested past [`MAX_PATH`].
     capped: usize,
+    /// Column names cut to [`MAX_NAME`] characters, and the names they were given.
+    shortened: usize,
+    cut_names: HashSet<String>,
     /// Features kept without a shape: no geometry, or one that couldn't be read.
     shapeless: usize,
     unreadable: usize,
@@ -1938,10 +1941,7 @@ impl Layer {
     /// A column's number, made when there is room for another; `None` (counted) past
     /// [`MAX_COLUMNS`].
     fn column(&mut self, name: &str, value: bool) -> Option<usize> {
-        // A name made from the file's names is kept to a length a field can have.
-        let long = name.chars().nth(MAX_NAME).is_some();
-        let cut = if long { clean(name, MAX_NAME) } else { String::new() };
-        let name = if long { cut.as_str() } else { name };
+        // Found by the name as made, so names cut alike stay apart.
         if let Some(&i) = self.named.get(name) {
             return Some(i);
         }
@@ -1950,8 +1950,23 @@ impl Layer {
             self.capped += usize::from(value);
             return None;
         }
+        // A name made from the file's names is kept to a length a field can have (counted). Cut,
+        // it ends in "…" past [`MAX_NAME`] characters, longer than any name not cut; one cut like
+        // another before it gets the first number after the cut that no column has.
+        let mut field = name.to_string();
+        if name.chars().nth(MAX_NAME).is_some() {
+            let cut = clean(name, MAX_NAME);
+            field.clone_from(&cut);
+            let mut k = 2;
+            while self.cut_names.contains(&field) {
+                field = format!("{cut}{k}");
+                k += 1;
+            }
+            self.cut_names.insert(field.clone());
+            self.shortened += 1;
+        }
         self.named.insert(name.to_string(), self.columns.len());
-        self.columns.push(name.to_string());
+        self.columns.push(field);
         Some(self.columns.len() - 1)
     }
 
@@ -3955,6 +3970,15 @@ fn finish(
             layer.over_bytes,
             "value wasn't kept: past the memory the file's size allows",
             "values weren't kept: past the memory the file's size allows",
+        );
+        say(
+            layer.shortened,
+            &format!(
+                "column's name, made from the file's names, is cut at {MAX_NAME} characters (\"…\"), with a number after it where it would be another's"
+            ),
+            &format!(
+                "columns' names, made from the file's names, are cut at {MAX_NAME} characters (\"…\"), with a number after them where they would be another's"
+            ),
         );
         say(
             layer.capped,
