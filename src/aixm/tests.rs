@@ -1060,13 +1060,12 @@ fn a_structure_whose_parts_are_all_references_keeps_its_values() {
     let vs =
         feature("VerticalStructure", "v", &[slice("VerticalStructure", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), body)]);
     let point = point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "A")]);
-    // A kind with nothing to draw is counted; its values reach the notice's count, not a table.
+    // A kind with nothing to draw is a table, its values kept, and nothing said of it.
     let out = read("t.xml", &message(&(vs + &point)), &at("2026-01-15")).unwrap();
-    assert!(
-        said(&out).iter().any(|m| m.contains("1 feature of kinds with nothing to draw left out (VerticalStructure)")),
-        "{:?}",
-        said(&out)
-    );
+    let ds = layer(&out, "t VerticalStructure");
+    assert_eq!(ds.geometry_type, GeometryType::None);
+    assert_eq!(value(ds, 0, "name"), Value::Text("MAST".into()));
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
     // With a drawn part beside it, the structure's row keeps its name and the part's link.
     let located = r#"<aixm:part><aixm:VerticalStructurePart gml:id="a"><aixm:horizontalProjection_location><aixm:ElevatedPoint srsName="urn:ogc:def:crs:EPSG::4326" gml:id="p"><gml:pos>47 -27</gml:pos></aixm:ElevatedPoint></aixm:horizontalProjection_location></aixm:VerticalStructurePart></aixm:part>"#;
     let body = format!("{body}{located}");
@@ -2789,4 +2788,41 @@ fn a_local_reference_names_its_features_identifier() {
     )
     .unwrap();
     assert_eq!(value(layer(&out, "t DesignatedPoint"), 0, "identifier"), Value::Text(uuid.into()));
+}
+
+#[test]
+fn kinds_with_nothing_to_draw_are_tables() {
+    let unit = feature(
+        "Unit",
+        "u1",
+        &[slice(
+            "Unit",
+            "BASELINE",
+            1,
+            0,
+            &period("2025-01-01T00:00:00Z", None),
+            "<aixm:name>DONLON ACC</aixm:name><aixm:type>ACC</aixm:type>",
+        )],
+    );
+    let channel = feature(
+        "RadioCommunicationChannel",
+        "c1",
+        &[slice(
+            "RadioCommunicationChannel",
+            "BASELINE",
+            1,
+            0,
+            &period("2025-01-01T00:00:00Z", None),
+            r#"<aixm:frequencyTransmission uom="MHZ">121.5</aixm:frequencyTransmission>"#,
+        )],
+    );
+    let p = point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "A")]);
+    let out = read("t.xml", &message(&(unit + &channel + &p)), &at("2026-01-15")).unwrap();
+    let units = layer(&out, "t Unit");
+    assert_eq!(units.geometry_type, GeometryType::None);
+    assert_eq!(value(units, 0, "name"), Value::Text("DONLON ACC".into()));
+    let channels = layer(&out, "t RadioCommunicationChannel");
+    assert_eq!(value(channels, 0, "frequencyTransmission"), Value::Float(121.5));
+    assert_eq!(value(channels, 0, "frequencyTransmission_uom"), Value::Text("MHZ".into()));
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
 }

@@ -43,8 +43,8 @@
 //! on a shape (elevation, accuracy, datum) are kept wherever the shape is. An airspace is drawn from its single BASE volume, or from
 //! BASE and UNION volumes as the parts of one shape; one built by subtraction, intersection or from
 //! other airspaces is kept without a shape and counted, not drawn wrong. A vertical structure gives a
-//! row per part. Runways, runway directions and routes, which have no geometry of their own, are
-//! tables; other kinds with nothing to draw are counted.
+//! row per part. Kinds with no geometry of their own (runways, routes, units, services, frequencies)
+//! are tables.
 //!
 //! A read takes about twice the message's size in memory beside it; one past what the computer can
 //! set aside then ([`PLANNED`]) is refused before it is read, saying so.
@@ -94,9 +94,6 @@ const MAX_ADDED_POINTS: usize = 4_000_000;
 /// The longest radius read, in meters: past a quarter of the Earth's circumference no airspace
 /// is drawn by its center.
 const MAX_RADIUS_M: f64 = 10_000_000.0;
-
-/// Kinds with no geometry of their own read as tables.
-const TABLE_KINDS: &[&str] = &["Runway", "RunwayDirection", "Route", "RouteSegment"];
 
 /// Time-slice properties that describe the slice, not the feature.
 const SLICE_PROPERTIES: &[&str] =
@@ -2518,9 +2515,6 @@ struct FileNotes {
     unknown_interpretation: usize,
     bad_dates: usize,
     no_slices: usize,
-    /// Features of kinds with nothing to draw, left out.
-    nothing_to_draw: usize,
-    nothing_names: Names,
     other_system: Option<(String, usize)>,
     assumed_system: usize,
     as_wgs84: Option<(String, usize)>,
@@ -2891,27 +2885,24 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
             }
         }
     }
-    // Features with nothing to draw: in their kind's layer when it has one, as a table for the
-    // kinds that are tables, else counted.
+    // Features with nothing to draw: in their kind's layer when it has one, else a table of their
+    // kind (a unit, a service, a frequency: kinds with no geometry of their own), within the layer,
+    // column and memory limits every layer has.
+    let mut tables: HashSet<String> = HashSet::default();
     for (kind, row, temporary, snapshot, feature) in shapeless {
         layers.feature = feature;
         let change = (temporary > 0, snapshot);
-        if layers.has_kind(&kind) {
+        if layers.has_kind(&kind) && !tables.contains(&kind) {
             let label = layers.list.iter().find(|l| l.kind == kind).map(|l| l.label.clone()).unwrap_or_default();
-            // A row of a table made here (a kind with no geometry of its own) is no row without
-            // its shape: only one beside rows that are drawn is said.
-            let table = label.is_empty() && TABLE_KINDS.contains(&kind.as_str());
+            // Only a row beside rows that are drawn is said to be without a shape.
             let i = layers.push(&kind, &label, None, row, None, change);
-            if let Some(l) = layers.at(i)
-                && !table
-            {
+            if let Some(l) = layers.at(i) {
                 l.shapeless += 1;
             }
-        } else if TABLE_KINDS.contains(&kind.as_str()) {
-            layers.push(&kind, "", None, row, None, change);
         } else {
-            notes.nothing_to_draw += 1;
-            notes.nothing_names.add(&kind);
+            // A row of a table is no row without its shape: nothing is said of it.
+            tables.insert(kind.clone());
+            layers.push(&kind, "", None, row, None, change);
         }
     }
     notes.other_system = shapes.other_system.take().map(|s| (s, shapes.other_count));
@@ -3530,8 +3521,6 @@ fn finish(
     );
     say(&mut file, layers.rows_over, "row", "rows", "past the memory the file's size allows left out");
     say(&mut file, index.links, "member", "members", "of the message only point elsewhere (xlink:href) and weren't followed");
-    let nothing = format!("of kinds with nothing to draw left out ({})", notes.nothing_names.said());
-    say(&mut file, notes.nothing_to_draw, "feature", "features", &nothing);
     say(&mut file, notes.foreign, "element", "elements", "of members that aren't AIXM features (another schema's) not read");
     say(&mut file, index.empty, "member", "members", "of the message hold nothing");
     if let Some(at) = index.broken_at {
