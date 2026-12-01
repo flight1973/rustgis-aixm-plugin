@@ -1,0 +1,17 @@
+AIXM plugin for RustGIS
+Copyright 2026 Cory Douglas Martin
+
+This product includes software from the RustGIS project
+(https://github.com/opengeos/RustGIS), licensed under the Apache License,
+Version 2.0, copyright the RustGIS contributors:
+
+- The AIXM reader (src/aixm.rs and its tests, src/aixm/tests.rs) began as the
+  reader written for RustGIS in pull request opengeos/RustGIS#2819, which was
+  not merged into RustGIS.
+- The XML limits (src/xml.rs), dates and times (src/time.rs), coordinate
+  system names (src/crs.rs), geodesics (src/geo.rs) and the parts of the data
+  model and column typing the reader uses (src/model.rs) are ported from
+  RustGIS's rustgis-data and rustgis-geom crates.
+
+The test messages in tests/data are third-party data under their own licenses;
+see tests/data/ATTRIBUTION.md.
