@@ -2579,3 +2579,56 @@ fn a_permdelta_after_a_closed_baseline_changes_it_from_its_instant() {
     assert_eq!(got, [Value::Text("KEPT".into())]);
     assert!(notes.iter().any(|m| m.starts_with("1 feature not in force")), "{notes:?}");
 }
+
+fn work_area(srs: &str, pos_list: &str) -> Vec<u8> {
+    let body = format!(
+        r#"<aixm:extent><aixm:Surface srsName="{srs}" gml:id="s"><gml:patches><gml:PolygonPatch><gml:exterior><gml:LinearRing><gml:posList>{pos_list}</gml:posList></gml:LinearRing></gml:exterior></gml:PolygonPatch></gml:patches></aixm:Surface></aixm:extent>"#
+    );
+    message(&feature("WorkArea", "w", &[slice("WorkArea", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]))
+}
+
+#[test]
+fn a_pos_list_in_a_3d_system_is_read_in_threes() {
+    let ring3 = "50 10 100 50 11 100 51 11 100 51 10 100 50 10 100";
+    for srs in ["urn:ogc:def:crs:EPSG::4979", "urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::5714"] {
+        let out = read("t.xml", &work_area(srs, ring3), &at("2026-01-15")).unwrap();
+        let ds = layer(&out, "t WorkArea");
+        let g = ds.features[0].geometry.as_ref().unwrap_or_else(|| panic!("{srs}: {:?}", said(&out)));
+        assert_eq!(ring(g), [(10.0, 50.0), (11.0, 50.0), (11.0, 51.0), (10.0, 51.0), (10.0, 50.0)].map(|(x, y)| Coord::new(x, y)), "{srs}");
+        assert!(said(&out).iter().any(|m| m.contains("Z")), "{srs}: {:?}", said(&out));
+        assert!(!said(&out).iter().any(|m| m.contains("coordinate system")), "{srs}: {:?}", said(&out));
+    }
+    // In two dimensions, the same ring without heights says nothing.
+    let out = read("t.xml", &work_area("urn:ogc:def:crs:EPSG::4326", "50 10 50 11 51 11 51 10 50 10"), &at("2026-01-15")).unwrap();
+    assert_eq!(ring(layer(&out, "t WorkArea").features[0].geometry.as_ref().unwrap()).len(), 5);
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+}
+
+#[test]
+fn a_compound_system_is_read_by_its_horizontal_part() {
+    let srs = "urn:ogc:def:crs,crs:EPSG::4326,crs:EPSG::5714";
+    let bytes = String::from_utf8(message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])))
+        .unwrap()
+        .replace("urn:ogc:def:crs:EPSG::4326", srs)
+        .replace("<gml:pos>45.71 -35.17</gml:pos>", "<gml:pos>45.71 -35.17 12</gml:pos>");
+    let out = read("t.xml", bytes.as_bytes(), &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features[0].geometry, Some(Geometry::Point(Coord::new(-35.17, 45.71))));
+    assert!(!said(&out).iter().any(|m| m.contains("coordinate system") || m.contains("WGS 84")), "{:?}", said(&out));
+}
+
+#[test]
+fn the_short_epsg_name_is_read_latitude_first_and_said() {
+    let bytes = String::from_utf8(message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])))
+        .unwrap()
+        .replace("urn:ogc:def:crs:EPSG::4326", "EPSG:4326");
+    let out = read("t.xml", bytes.as_bytes(), &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features[0].geometry, Some(Geometry::Point(Coord::new(-35.17, 45.71))));
+    assert!(
+        said(&out).iter().any(|m| m.starts_with("1 geometry named by a system that states no axis order ('EPSG:4326'")),
+        "{:?}",
+        said(&out)
+    );
+    // The URN states its order: nothing is said.
+    let (_, notes) = names(&message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])), "2026-01-15");
+    assert!(notes.is_empty(), "{notes:?}");
+}

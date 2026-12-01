@@ -707,6 +707,8 @@ fn identifier(f: Node) -> Option<String> {
 struct Axes {
     /// Latitude first.
     swap: bool,
+    /// Values in a position when the file doesn't say (`srsDimension`): the system's.
+    dim: usize,
 }
 
 /// What reading shapes found, for a layer's notices.
@@ -765,6 +767,11 @@ struct Shapes {
     other_now: bool,
     /// Geometries with no `srsName`, read as `urn:ogc:def:crs:EPSG::4326`.
     assumed_system: usize,
+    /// A name that states no axis order (`EPSG:4326`) a geometry was read in latitude first, and
+    /// how many were.
+    assumed_order: Option<String>,
+    assumed_order_count: usize,
+    assumed_order_now: bool,
     /// Whether the shape being read had one.
     assumed_now: bool,
     /// A geographic system other than WGS 84 a geometry was read in as if it were, and how many.
@@ -860,17 +867,19 @@ impl Shapes {
     fn axes(&mut self, g: Node) -> Option<Axes> {
         let Some(name) = g.ancestors().find_map(|a| a.attribute("srsName")).map(str::trim) else {
             self.assumed_now = true;
-            return Some(Axes { swap: true });
+            return Some(Axes { swap: true, dim: 2 });
         };
+        let dim = crate::crs::dimension(name);
         if crate::crs::is_crs84(name) {
-            return Some(Axes { swap: false });
+            return Some(Axes { swap: false, dim });
         }
         // OGC's CRS83: NAD83 longitude/latitude, as the FAA writes it; within a couple of meters
         // of WGS 84 in North America, read as it and said.
-        if name.trim().to_ascii_uppercase().ends_with(":CRS83") || name.trim().to_ascii_uppercase().ends_with("/CRS83") {
+        let upper = name.to_ascii_uppercase();
+        if upper.ends_with(":CRS83") || upper.ends_with("/CRS83") {
             self.as_wgs84.get_or_insert_with(|| name.to_string());
             self.as_wgs84_now = true;
-            return Some(Axes { swap: false });
+            return Some(Axes { swap: false, dim });
         }
         match crate::crs::srs(name).map(|(c, _)| c) {
             Some(c) if c.is_geographic() => {
@@ -878,7 +887,11 @@ impl Shapes {
                     self.as_wgs84.get_or_insert_with(|| name.to_string());
                     self.as_wgs84_now = true;
                 }
-                Some(Axes { swap: crate::crs::lat_first(name, c) })
+                if crate::crs::order_assumed(name) {
+                    self.assumed_order.get_or_insert_with(|| name.to_string());
+                    self.assumed_order_now = true;
+                }
+                Some(Axes { swap: crate::crs::lat_first(name, c), dim })
             }
             _ => {
                 self.other_system.get_or_insert_with(|| name.to_string());
@@ -899,7 +912,7 @@ impl Shapes {
                 .find_map(|a| a.attribute("srsDimension"))
                 .and_then(|d| d.trim().parse().ok())
                 .filter(|d| (2..=4).contains(d))
-                .unwrap_or(if one { v.len() } else { 2 });
+                .unwrap_or(if one { v.len() } else { axes.dim });
             if !v.len().is_multiple_of(dim) {
                 return None;
             }
@@ -1543,16 +1556,19 @@ impl Shapes {
     /// add points past the allowance.
     fn quietly(&mut self, g: Node) -> Option<Geometry> {
         let kept = (self.assumed_system, self.other_count, self.as_wgs84_count, self.other_system.take(), self.as_wgs84.take());
+        let order = (self.assumed_order_count, self.assumed_order.take());
         let shape = self.shape(g, &mut ShapeNotes::default());
         (self.assumed_system, self.other_count, self.as_wgs84_count, self.other_system, self.as_wgs84) = kept;
+        (self.assumed_order_count, self.assumed_order) = order;
         shape
     }
 
     /// A geometry element (AIXM's or GML's) as a geometry.
     fn shape(&mut self, g: Node, notes: &mut ShapeNotes) -> Option<Geometry> {
-        (self.assumed_now, self.other_now, self.as_wgs84_now) = (false, false, false);
+        (self.assumed_now, self.other_now, self.as_wgs84_now, self.assumed_order_now) = (false, false, false, false);
         let shape = self.read_shape(g, notes);
         self.assumed_system += usize::from(self.assumed_now);
+        self.assumed_order_count += usize::from(self.assumed_order_now);
         self.other_count += usize::from(self.other_now);
         self.as_wgs84_count += usize::from(self.as_wgs84_now);
         shape
@@ -2405,6 +2421,7 @@ struct FileNotes {
     other_system: Option<(String, usize)>,
     assumed_system: usize,
     as_wgs84: Option<(String, usize)>,
+    assumed_order: Option<(String, usize)>,
 }
 
 /// Reads an AIXM message into a layer per feature kind (and per geometry property, for kinds with
@@ -2783,6 +2800,7 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     notes.other_system = shapes.other_system.take().map(|s| (s, shapes.other_count));
     notes.as_wgs84 = shapes.as_wgs84.take().map(|s| (s, shapes.as_wgs84_count));
     notes.assumed_system = shapes.assumed_system;
+    notes.assumed_order = shapes.assumed_order.take().map(|s| (s, shapes.assumed_order_count));
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
     let mut dense_left = text.len().saturating_mul(8).max(dense_floor).min(planned);
@@ -3419,6 +3437,17 @@ fn finish(
             "geometry",
             "geometries",
             &format!("in a geographic system other than WGS 84 ('{s}', or another) read as WGS 84 longitude/latitude"),
+        );
+    }
+    if let Some((s, n)) = &notes.assumed_order {
+        say(
+            &mut file,
+            *n,
+            "geometry",
+            "geometries",
+            &format!(
+                "named by a system that states no axis order ('{s}', or another) read latitude first, as the AIXM profile's urn:ogc:def:crs:EPSG::4326 is: the order is assumed"
+            ),
         );
     }
     say(
