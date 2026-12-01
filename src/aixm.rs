@@ -159,11 +159,19 @@ const MAX_QUOTED: usize = 80;
 /// Longest layer or field name made from the file's names, in characters.
 const MAX_NAME: usize = 200;
 
-/// File text as a message or a name may show it: control characters and those that reorder text
-/// around them (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) replaced by U+FFFD, and cut at
+/// File text as a message or a name may show it: control characters, those that reorder text
+/// around them (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069: Unicode UAX #9's
+/// explicit marks and formatting characters), those that break lines (U+2028, U+2029) and those that
+/// can't be seen (U+200B to U+200D, U+FEFF) replaced by U+FFFD, and cut at
 /// `max` characters with "…", so a file can neither disguise a message nor make it unbounded.
 fn clean(text: &str, max: usize) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+    };
     let mut out: String = text.chars().take(max).map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect();
     if text.chars().nth(max).is_some() {
         out.push('…');

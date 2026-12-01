@@ -2999,6 +2999,12 @@ fn coordinates_running_out_leave_the_features_after_out_and_say_how_many() {
 #[test]
 fn file_text_in_messages_is_shown_safely_and_cut() {
     assert_eq!(clean("a\u{202e}b\u{2066}c\nd\u{200f}", 80), "a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}");
+    // Arabic letter mark, line and paragraph separators, zero-width characters and the byte order mark.
+    for c in ['\u{061c}', '\u{2028}', '\u{2029}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'] {
+        assert_eq!(clean(&format!("a{c}b"), 80), "a\u{fffd}b", "{:x}", c as u32);
+    }
+    // Other text, letters of right-to-left scripts too, is kept as it is.
+    assert_eq!(clean("ab \u{0627}\u{0644} \u{05d0} é", 80), "ab \u{0627}\u{0644} \u{05d0} é");
     let long = "x".repeat(100);
     assert_eq!(quoted(&long), format!("{}…", "x".repeat(80)));
     assert_eq!(quoted("short"), "short");
