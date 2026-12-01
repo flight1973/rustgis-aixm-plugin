@@ -46,12 +46,15 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
     // Each message, and whether it says rows were left out: those are never dropped to keep within
     // what RustGIS takes.
     let mut messages: Vec<(String, bool)> = Vec::new();
+    // The layers that lose rows, and how many each.
+    let mut losses: Vec<(String, usize)> = Vec::new();
     for (ds, report) in read {
         messages.extend(report.messages.iter().map(|m| (m.text.clone(), false)));
         let name = ds.name.clone();
         let table = ds.geometry_type == GeometryType::None;
         let (collection, left_out) = collection(ds, &mut budget);
         if left_out > 0 {
+            losses.push((name.clone(), left_out));
             let rows = if left_out == 1 { "1 row is" } else { "rows are" };
             let n = if left_out == 1 { String::new() } else { format!("{left_out} ") };
             messages.push((
@@ -66,6 +69,22 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
         entry.insert("name".into(), Json::String(name));
         entry.insert("geojson".into(), collection);
         if table { tables.push(Json::Object(entry)) } else { layers.push(Json::Object(entry)) }
+    }
+    // More layers losing rows than messages may be said: one message says them all, so neither they
+    // nor the count of messages not shown are cut.
+    if losses.len() > MAX_MESSAGES - 1 {
+        messages.retain(|(_, loss)| !*loss);
+        let rows: usize = losses.iter().map(|(_, n)| n).sum();
+        let first: Vec<String> = losses.iter().take(3).map(|(name, n)| format!("{name} ({n})")).collect();
+        messages.push((
+            format!(
+                "rows left out of {} layers ({rows} rows: {}, …): the result would pass the {} MB a plugin's result may come to (read a smaller extract of the message)",
+                losses.len(),
+                first.join(", "),
+                MAX_REPLY_BYTES >> 20
+            ),
+            true,
+        ));
     }
     let mut messages = if messages.len() > MAX_MESSAGES {
         // The last of the others go first, so the rows left out are always said.
@@ -281,6 +300,35 @@ mod tests {
         assert!(said.iter().any(|m| m.starts_with("t DesignatedPoint: ") && m.contains("left out")), "{:?}", &said[190..]);
         assert_eq!(said[MAX_MESSAGES - 1], "52 more messages aren't shown: RustGIS takes at most 200 from a tool");
         assert_eq!(said[0], "notice 0");
+    }
+
+    #[test]
+    fn rows_left_out_of_more_layers_than_messages_are_said_in_one() {
+        let read: Vec<(Dataset, ReadReport)> = (0..250)
+            .map(|i| {
+                let mut report = ReadReport::default();
+                report.messages.push(format!("notice {i}"));
+                (dataset(&format!("t L{i}"), 10), report)
+            })
+            .collect();
+        let out = tool_output_within(read, 2000);
+        let said: Vec<String> =
+            out["messages"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|m| m.as_str().map(str::to_string)).collect();
+        assert_eq!(said.len(), MAX_MESSAGES);
+        let merged: Vec<&String> = said.iter().filter(|m| m.starts_with("rows left out of ")).collect();
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        let lost =
+            250 * 10 - out["layers"].as_array().unwrap().iter().map(|l| l["geojson"]["features"].as_array().unwrap().len()).sum::<usize>();
+        let losing = out["layers"].as_array().unwrap().iter().filter(|l| l["geojson"]["features"].as_array().unwrap().len() < 10).count();
+        assert!(merged[0].starts_with(&format!("rows left out of {losing} layers ({lost} rows: t L")), "{}", merged[0]);
+        assert!(!said.iter().any(|m| m.contains(": 10 rows are left out")), "{said:?}");
+        assert_eq!(said[MAX_MESSAGES - 1], "52 more messages aren't shown: RustGIS takes at most 200 from a tool");
+        // Fewer layers losing rows are said each in its own.
+        let read: Vec<(Dataset, ReadReport)> = (0..5).map(|i| (dataset(&format!("t L{i}"), 10), ReadReport::default())).collect();
+        let out = tool_output_within(read, 2000);
+        let said = out["messages"].as_array().cloned().unwrap_or_default();
+        assert!(!said.iter().any(|m| m.as_str().unwrap_or_default().starts_with("rows left out of")), "{said:?}");
+        assert!(said.iter().all(|m| m.as_str().unwrap_or_default().contains("left out")) && !said.is_empty(), "{said:?}");
     }
 
     #[test]
