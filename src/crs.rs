@@ -120,7 +120,7 @@ pub fn dimension(name: &str) -> usize {
 /// The horizontal system of a compound one: the first part of a compound URN
 /// (`urn:ogc:def:crs,crs:EPSG::25832,crs:EPSG::5783`), or of an OGC compound URL
 /// (`http://www.opengis.net/def/crs-compound?1=…&2=…`); else the name as it is.
-fn horizontal(name: &str) -> &str {
+pub fn horizontal(name: &str) -> &str {
     let name = name.trim();
     if let Some(head) = name.get(..16)
         && head.eq_ignore_ascii_case("urn:ogc:def:crs,")

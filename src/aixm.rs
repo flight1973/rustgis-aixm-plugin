@@ -953,8 +953,8 @@ impl Shapes {
             return Some(Axes { swap: false, dim });
         }
         // OGC's CRS83: NAD83 longitude/latitude, as the FAA writes it; within a couple of meters
-        // of WGS 84 in North America, read as it and said.
-        let upper = name.to_ascii_uppercase();
+        // of WGS 84 in North America, read as it and said. A compound system is its horizontal part's.
+        let upper = crate::crs::horizontal(name).to_ascii_uppercase();
         if upper.ends_with(":CRS83") || upper.ends_with("/CRS83") {
             self.as_wgs84.get_or_insert_with(|| name.to_string());
             self.as_wgs84_now = true;

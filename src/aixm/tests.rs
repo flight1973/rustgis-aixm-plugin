@@ -939,6 +939,27 @@ fn many_references_to_a_long_border_stay_within_the_files_allowance() {
 }
 
 #[test]
+fn a_compound_system_is_crs83_by_its_horizontal_part() {
+    let with = |srs: &str, pos: &str| {
+        let bytes = String::from_utf8(message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])))
+            .unwrap()
+            .replace("urn:ogc:def:crs:EPSG::4326", srs)
+            .replace("<gml:pos>45.71 -35.17</gml:pos>", &format!("<gml:pos>{pos}</gml:pos>"));
+        let out = read("t.xml", bytes.as_bytes(), &at("2026-01-15")).unwrap();
+        (layer(&out, "t DesignatedPoint").features[0].geometry.clone(), said(&out))
+    };
+    // CRS83 with a height: longitude first, read as WGS 84 and said, its height dropped and said.
+    let (g, notes) = with("urn:ogc:def:crs,crs:OGC:1.3:CRS83,crs:EPSG::5703", "-35.17 45.71 100");
+    assert_eq!(g, Some(Geometry::Point(Coord::new(-35.17, 45.71))));
+    assert!(notes.iter().any(|m| m.contains("read as WGS 84 longitude/latitude")), "{notes:?}");
+    // A projected horizontal part isn't CRS83 because the name ends in it.
+    let (g, notes) = with("urn:ogc:def:crs,crs:EPSG::32633,crs:OGC:1.3:CRS83", "500000 5000000 100");
+    assert_eq!(g, None);
+    assert!(notes.iter().any(|m| m.contains("doesn't read as longitude/latitude")), "{notes:?}");
+    assert!(!notes.iter().any(|m| m.contains("read as WGS 84")), "{notes:?}");
+}
+
+#[test]
 fn faa_route_segments_are_drawn_between_their_points_in_nad83() {
     let point = |id: &str, lat: f64, lon: f64| {
         format!(
