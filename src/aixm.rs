@@ -929,7 +929,8 @@ impl Shapes {
         }
         match crate::crs::srs(name).map(|(c, _)| c) {
             Some(c) if c.is_geographic() => {
-                if c.epsg() != 4326 {
+                // WGS 84, or WGS 84 with its ellipsoidal height (EPSG::4979), is read as it is.
+                if !matches!(c.epsg(), 4326 | 4979) {
                     self.as_wgs84.get_or_insert_with(|| name.to_string());
                     self.as_wgs84_now = true;
                 }

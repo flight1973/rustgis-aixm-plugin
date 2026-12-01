@@ -2595,7 +2595,7 @@ fn a_pos_list_in_a_3d_system_is_read_in_threes() {
         let g = ds.features[0].geometry.as_ref().unwrap_or_else(|| panic!("{srs}: {:?}", said(&out)));
         assert_eq!(ring(g), [(10.0, 50.0), (11.0, 50.0), (11.0, 51.0), (10.0, 51.0), (10.0, 50.0)].map(|(x, y)| Coord::new(x, y)), "{srs}");
         assert!(said(&out).iter().any(|m| m.contains("Z")), "{srs}: {:?}", said(&out));
-        assert!(!said(&out).iter().any(|m| m.contains("coordinate system")), "{srs}: {:?}", said(&out));
+        assert!(!said(&out).iter().any(|m| m.contains("coordinate system") || m.contains("WGS 84")), "{srs}: {:?}", said(&out));
     }
     // In two dimensions, the same ring without heights says nothing.
     let out = read("t.xml", &work_area("urn:ogc:def:crs:EPSG::4326", "50 10 50 11 51 11 51 10 50 10"), &at("2026-01-15")).unwrap();
