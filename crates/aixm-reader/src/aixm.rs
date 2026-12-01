@@ -89,11 +89,9 @@ const MAX_ARC_POINTS: usize = 3600;
 const GEODESIC_STEP_M: f64 = 10_000.0;
 /// Most points one geodesic edge is drawn with.
 const MAX_GEODESIC_POINTS: usize = 1000;
-/// Points arcs and geodesics may add whatever the file's size.
+/// Points arcs and geodesics may add whatever the file's size, within their share of what the
+/// read may hold ([`added_points`]).
 const MIN_ADDED_POINTS: usize = 1_000_000;
-/// Most points arcs and geodesics may add whatever the file's size: 64 MB of coordinates in the
-/// plugin's 512 MB, more than the GeoJSON returned holds ([`crate::output::MAX_REPLY_BYTES`]).
-const MAX_ADDED_POINTS: usize = 4_000_000;
 /// The longest radius read, in meters: past a quarter of the Earth's circumference no airspace
 /// is drawn by its center.
 const MAX_RADIUS_M: f64 = 10_000_000.0;
@@ -2743,6 +2741,14 @@ fn share(planned: usize, sixteenths: usize) -> usize {
     planned / 16 * sixteenths
 }
 
+/// The points arcs and geodesics may add to a file of `len` bytes read within `planned`: one for
+/// each byte of the file, and at least [`MIN_ADDED_POINTS`], within their share of `planned`. So
+/// the limits decide it: the WebAssembly plugin's 128 MiB ([`Limits::WEB`]) allows 1,048,576
+/// points, a native program's larger plan more.
+fn added_points(len: usize, planned: usize) -> usize {
+    len.max(MIN_ADDED_POINTS).min(share(planned, SHARE_ADDED) / std::mem::size_of::<Coord>())
+}
+
 /// The fewest bytes of the file a position read is allowed for: the written positions' allowance
 /// is the larger of its share of [`PLANNED`] and one position for each of these bytes, so a file
 /// whose positions are written with a few decimals ("52.3612 13.4912 ", 16 bytes) reads whole at
@@ -2914,7 +2920,7 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
         Layers { bytes_left: text.len().saturating_mul(4).max(MIN_ROW_BYTES).min(share(planned, SHARE_ROWS)), ..Layers::default() };
     let coord = std::mem::size_of::<Coord>();
     let mut shapes = Shapes {
-        budget: text.len().clamp(MIN_ADDED_POINTS, MAX_ADDED_POINTS).min(share(planned, SHARE_ADDED) / coord),
+        budget: added_points(text.len(), planned),
         written_left: (text.len() / WRITTEN_POSITION_BYTES).max(share(planned, SHARE_WRITTEN) / coord),
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
@@ -3804,7 +3810,7 @@ fn finish(
         "without an srsName read as urn:ogc:def:crs:EPSG::4326 (latitude first)",
     );
     if budget_spent {
-        file.messages.push("arcs and geodesics added more points than the file's size (or the plugin's memory) allows: the rest were drawn with fewer points");
+        file.messages.push("arcs and geodesics added more points than the file's size (or the memory set aside for the read) allows: the rest were drawn with fewer points");
     }
     let mut kinds_with_labels: HashMap<String, usize> = HashMap::default();
     for l in &layers.list {

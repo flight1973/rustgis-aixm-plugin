@@ -3146,3 +3146,21 @@ fn a_file_past_the_limits_given_is_refused_before_it_is_read_and_says_them() {
     assert!(read_limited("donlon-aixm.xml", DONLON, &opts, &tight).unwrap_err().to_string().contains("more than the plugin can set aside"));
     assert_eq!(Limits::WEB.max_file_bytes, 64 << 20);
 }
+
+#[test]
+fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
+    // The WebAssembly plugin's are what they were (a file's size, from 1,000,000 to 4,000,000,
+    // within 2/16 of its 128 MiB at 16 bytes a point): 1,048,576 at most, whatever the file's size.
+    let web = Limits::WEB.planned;
+    for len in [0, 10 << 20, 64 << 20] {
+        assert_eq!(added_points(len, web), len.clamp(1_000_000, 4_000_000).min(1_048_576), "{len}");
+    }
+    // A native program's larger plan allows more: one for each byte of a large file, past the
+    // web plugin's (and past the 4,000,000 it once allowed any read).
+    let desktop = HELD_PER_BYTE * (512 << 20);
+    assert_eq!(added_points(6 << 20, desktop), 6 << 20);
+    assert!(added_points(300 << 20, desktop) > 4_000_000);
+    assert!(added_points(300 << 20, desktop) > added_points(300 << 20, web));
+    // And a plan too small for the least still bounds it.
+    assert_eq!(added_points(64 << 20, 16 << 10), (16 << 10) / 16 * 2 / 16);
+}
