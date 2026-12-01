@@ -406,6 +406,38 @@ fn an_arc_in_a_longitude_first_system_is_the_same_arc() {
 }
 
 #[test]
+fn an_arc_center_given_as_a_point_property_is_read() {
+    let written = r#"<gml:ArcByCenterPoint numArc="1"><gml:pos>55.23333333 -36.16666667</gml:pos>"#;
+    let plain = arc_airspace(true);
+    let shape = |bytes: &[u8]| {
+        let out = read("t.xml", bytes, &at("2026-01-15")).unwrap();
+        (layer(&out, "t Airspace").features[0].geometry.clone(), said(&out))
+    };
+    let (want, _) = shape(&plain);
+    assert!(want.is_some());
+    // An AIXM or GML point (or elevated point) held by the property: its position is the center.
+    for point in [
+        r#"<gml:pointProperty><aixm:Point gml:id="p"><gml:pos>55.23333333 -36.16666667</gml:pos></aixm:Point></gml:pointProperty>"#,
+        r#"<gml:pointProperty><aixm:ElevatedPoint gml:id="p"><gml:pos>55.23333333 -36.16666667</gml:pos></aixm:ElevatedPoint></gml:pointProperty>"#,
+        r#"<gml:pointRep><gml:Point gml:id="p"><gml:pos>55.23333333 -36.16666667</gml:pos></gml:Point></gml:pointRep>"#,
+    ] {
+        let bytes = String::from_utf8(plain.clone()).unwrap().replace(written, &format!(r#"<gml:ArcByCenterPoint numArc="1">{point}"#));
+        let (got, notes) = shape(bytes.as_bytes());
+        assert_eq!(got, want, "{point}");
+        assert_eq!(notes, ["t Airspace: 1 feature has arcs or circles, drawn as points along them within a meter"], "{point}");
+    }
+    // A point nested deeper, or one of another namespace, isn't the property's: no center.
+    for point in [
+        r#"<gml:pointProperty><x:w xmlns:x="urn:x"><aixm:Point gml:id="p"><gml:pos>55.23333333 -36.16666667</gml:pos></aixm:Point></x:w></gml:pointProperty>"#,
+        r#"<gml:pointProperty><x:Point xmlns:x="urn:x"><gml:pos>55.23333333 -36.16666667</gml:pos></x:Point></gml:pointProperty>"#,
+    ] {
+        let bytes = String::from_utf8(plain.clone()).unwrap().replace(written, &format!(r#"<gml:ArcByCenterPoint numArc="1">{point}"#));
+        let (got, _) = shape(bytes.as_bytes());
+        assert_eq!(got, None, "{point}");
+    }
+}
+
+#[test]
 fn an_arc_through_three_points_passes_through_them() {
     let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();

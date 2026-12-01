@@ -955,7 +955,11 @@ impl Shapes {
         let mut out = Vec::new();
         let own = elements(n).filter(is_gml).filter_map(|c| match local(&c) {
             "pos" | "posList" => Some(c),
-            "pointProperty" | "pointRep" => child(c, "Point").filter(is_gml).and_then(|p| child(p, "pos")).filter(is_gml),
+            // The point the property holds, GML's or AIXM's (which stands in for it): its `pos`.
+            "pointProperty" | "pointRep" => elements(c)
+                .find(|p| (is_gml(p) || is_aixm(p)) && matches!(local(p), "Point" | "ElevatedPoint"))
+                .and_then(|p| child(p, "pos"))
+                .filter(is_gml),
             _ => None,
         });
         for c in own {
