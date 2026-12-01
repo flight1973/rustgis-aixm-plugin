@@ -479,30 +479,51 @@ fn state_at(slices: &[Slice], t: f64) -> State {
     let unread_of = |k: Interpretation| unread.iter().copied().filter(move |s| s.kind == k);
     let of = |k: Interpretation| live.iter().copied().filter(move |s| s.kind == k);
     // The BASELINE in force; of several (which the concept doesn't allow, TS_009), the latest
-    // started, the later in the file on a tie (sequence numbers give no order, 3.6).
+    // started, the later in the file on a tie (sequence numbers give no order, 3.6). Two with no
+    // sequence number that start together are told apart first by their correction numbers, the
+    // higher holding, as a correction of a numbered slice does.
     let started = |s: &Slice| s.begin.unwrap_or(f64::NEG_INFINITY);
+    let corrected = |a: &Slice, b: &Slice| match (a.sequence, b.sequence) {
+        (None, None) => a.correction.cmp(&b.correction),
+        _ => std::cmp::Ordering::Equal,
+    };
     let base = of(Interpretation::Baseline)
         .filter(|s| in_force(s.begin, s.end, t))
-        .max_by(|a, b| started(a).total_cmp(&started(b)).then(a.range.0.cmp(&b.range.0)));
+        .max_by(|a, b| started(a).total_cmp(&started(b)).then(corrected(a, b)).then(a.range.0.cmp(&b.range.0)));
     // One that can't be read may hold instead, unless it began before the one that does.
     if unread_of(Interpretation::Baseline)
         .any(|s| in_force(s.begin, s.end, t) && !s.begin.is_some_and(|b| base.is_some_and(|base| b < started(base))))
     {
         return State::Unreadable;
     }
-    // With none in force, the latest BASELINE ended by the date still holds when a PERMDELTA starts at
-    // or after its end and by the date: the change makes the feature's next state, whose BASELINE
-    // the file may not give (in the Temporality Concept a permanent change holds until the next).
+    // With none in force, the latest BASELINE ended by the date still holds when a PERMDELTA starts
+    // exactly at its end, by the date: in the Temporality Concept a PERMDELTA begins the feature's
+    // next state, whose BASELINE begins at the PERMDELTA's instant and so ends the one before; the
+    // file may not give that BASELINE. A PERMDELTA after a gap starts no state from the ended
+    // one: the feature isn't in force in the gap, and the file doesn't say what it is after it.
     let ended = |s: &Slice| s.end.is_some_and(|e| e <= t);
     let closed = || {
         of(Interpretation::Baseline).filter(|s| ended(s)).max_by(|a, b| {
-            a.end.unwrap_or(f64::NEG_INFINITY).total_cmp(&b.end.unwrap_or(f64::NEG_INFINITY)).then(a.range.0.cmp(&b.range.0))
+            a.end
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&b.end.unwrap_or(f64::NEG_INFINITY))
+                .then(corrected(a, b))
+                .then(a.range.0.cmp(&b.range.0))
         })
+    };
+    // Whether a PERMDELTA that can't be read may be made at `at`: at its instant, in its period, or
+    // (with neither) at any time.
+    let may_start_at = |p: &Slice, at: f64| {
+        let (first, last) = match (p.begin, p.end) {
+            (Some(b), None) => (b, b),
+            (b, e) => (b.unwrap_or(f64::NEG_INFINITY), e.unwrap_or(f64::INFINITY)),
+        };
+        first <= at && (at < last || first == last)
     };
     let carried = base.is_none().then(closed).flatten().filter(|b| {
         let from = b.end.unwrap_or(f64::INFINITY);
-        of(Interpretation::PermDelta).any(|p| p.begin.is_some_and(|pb| pb >= from && pb <= t))
-            || unread_of(Interpretation::PermDelta).any(|p| may_be_made(p, from, t))
+        of(Interpretation::PermDelta).any(|p| p.begin.is_some_and(|pb| pb == from && pb <= t))
+            || unread_of(Interpretation::PermDelta).any(|p| may_start_at(p, from))
     });
     let (base, snapshot, carried) = match (base, carried) {
         (Some(b), _) => (b, false, false),
@@ -541,7 +562,7 @@ fn state_at(slices: &[Slice], t: f64) -> State {
     if unread_of(Interpretation::PermDelta).any(|s| may_be_made(s, started(base), t)) {
         return State::Unreadable;
     }
-    let by_start = |a: &Slice, b: &Slice| started(a).total_cmp(&started(b)).then(a.range.0.cmp(&b.range.0));
+    let by_start = |a: &Slice, b: &Slice| started(a).total_cmp(&started(b)).then(corrected(a, b)).then(a.range.0.cmp(&b.range.0));
     let mut changes: Vec<Slice> = of(Interpretation::PermDelta).filter(|s| since(s)).cloned().collect();
     changes.sort_by(by_start);
     // The feature's lifetime: the latest a slice in force says.

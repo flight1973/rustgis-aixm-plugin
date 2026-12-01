@@ -2611,6 +2611,64 @@ fn a_permdelta_after_a_closed_baseline_changes_it_from_its_instant() {
     assert!(notes.iter().any(|m| m.starts_with("1 feature not in force")), "{notes:?}");
 }
 
+#[test]
+fn a_closed_baseline_is_carried_only_by_a_permdelta_at_its_end() {
+    let closed = baseline(1, 0, "2020-01-01T00:00:00Z", Some("2021-01-01T00:00:00Z"), "OLD");
+    let kept = point("k", &[baseline(1, 0, "2020-01-01T00:00:00Z", None, "KEPT")]);
+    // A PERMDELTA after a gap starts no state from the BASELINE that ended before it.
+    let later = change("PERMDELTA", 2, &instant("2025-01-01T00:00:00Z"), "<aixm:name>RENAMED</aixm:name>");
+    let (got, notes) = names(&message(&(point("a", &[closed.clone(), later]) + &kept)), "2026-01-15");
+    assert_eq!(got, [Value::Text("KEPT".into())]);
+    assert!(notes.iter().any(|m| m.starts_with("1 feature not in force")), "{notes:?}");
+    // One at its end goes on from it.
+    let at_end = change("PERMDELTA", 2, &instant("2021-01-01T00:00:00Z"), "<aixm:name>RENAMED</aixm:name>");
+    let (got, notes) = names(&message(&(point("a", &[closed.clone(), at_end]) + &kept)), "2026-01-15");
+    assert_eq!(got, [Value::Text("RENAMED".into()), Value::Text("KEPT".into())]);
+    assert!(!notes.iter().any(|m| m.contains("not in force")), "{notes:?}");
+    // One that can't be read and may be at its end leaves the feature out, said; one whose period
+    // is all after the end doesn't carry it.
+    let maybe = change("PERMDELTA", 2, &period("2020-06-01T00:00:00Z", Some("bad")), "<aixm:name>RENAMED</aixm:name>");
+    let (got, notes) = names(&message(&(point("a", &[closed.clone(), maybe]) + &kept)), "2026-01-15");
+    assert_eq!(got, [Value::Text("KEPT".into())]);
+    assert!(notes.iter().any(|m| m.contains("1 feature left out: a time slice")), "{notes:?}");
+    let after = change("PERMDELTA", 2, &period("2023-01-01T00:00:00Z", Some("bad")), "<aixm:name>RENAMED</aixm:name>");
+    let (got, notes) = names(&message(&(point("a", &[closed, after]) + &kept)), "2026-01-15");
+    assert_eq!(got, [Value::Text("KEPT".into())]);
+    assert!(notes.iter().any(|m| m.starts_with("1 feature not in force")), "{notes:?}");
+}
+
+#[test]
+fn unnumbered_slices_starting_together_hold_by_their_correction() {
+    // A slice with a correction number and no sequence number.
+    let no_sequence = |s: String| {
+        s.replace("<aixm:sequenceNumber>1</aixm:sequenceNumber>", "").replace("<aixm:sequenceNumber>2</aixm:sequenceNumber>", "")
+    };
+    let with_correction = |corr: u32, name: &str| no_sequence(baseline(1, corr, "2025-01-01T00:00:00Z", None, name));
+    // The higher correction holds, written first or last.
+    for slices in
+        [[with_correction(1, "CORRECTED"), with_correction(0, "FIRST")], [with_correction(0, "FIRST"), with_correction(1, "CORRECTED")]]
+    {
+        assert_eq!(names(&message(&point("a", &slices)), "2026-01-15").0, [Value::Text("CORRECTED".into())]);
+    }
+    // With the same correction, the later in the file.
+    let slices = [with_correction(0, "FIRST"), with_correction(0, "SECOND")];
+    assert_eq!(names(&message(&point("a", &slices)), "2026-01-15").0, [Value::Text("SECOND".into())]);
+    // Unnumbered PERMDELTAs at one instant: the higher correction applies last.
+    let perm = |corr: u32, name: &str| {
+        no_sequence(slice(
+            "DesignatedPoint",
+            "PERMDELTA",
+            2,
+            corr,
+            &instant("2025-06-01T00:00:00Z"),
+            &format!("<aixm:name>{name}</aixm:name>"),
+        ))
+    };
+    let base = baseline(1, 0, "2025-01-01T00:00:00Z", None, "BASE");
+    let bytes = message(&point("a", &[base, perm(1, "CORRECTED"), perm(0, "FIRST")]));
+    assert_eq!(names(&bytes, "2026-01-15").0, [Value::Text("CORRECTED".into())]);
+}
+
 fn work_area(srs: &str, pos_list: &str) -> Vec<u8> {
     let body = format!(
         r#"<aixm:extent><aixm:Surface srsName="{srs}" gml:id="s"><gml:patches><gml:PolygonPatch><gml:exterior><gml:LinearRing><gml:posList>{pos_list}</gml:posList></gml:LinearRing></gml:exterior></gml:PolygonPatch></gml:patches></aixm:Surface></aixm:extent>"#
