@@ -14,16 +14,17 @@ It writes:
     dist/<id>.json                the registry entry to submit (registry/<id>.json)
 
 The checks are those of the registry's own scripts/build.py, downloaded from
-opengeos/rustgis-plugins at a fixed commit and run only when its SHA-256 is the one expected
-(--offline skips them). To follow a newer build.py, set BUILD_PY_COMMIT and BUILD_PY_SHA256 to
-its commit and hash after reading it.
+opengeos/rustgis-plugins at a fixed commit and run only when its SHA-256 is the one expected:
+the bytes whose hash is checked are the ones run. When they can't be downloaded the build stops;
+--offline skips them, on your own machine only (never in CI, where CI or GITHUB_ACTIONS is set).
+To follow a newer build.py, set BUILD_PY_COMMIT and BUILD_PY_SHA256 to its commit and hash after
+reading it.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -32,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import types
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -51,28 +53,33 @@ ZIP_TIME = (2024, 1, 1, 0, 0, 0)
 def registry_checks():
     """The registry's scripts/build.py at BUILD_PY_COMMIT, as a module, once its hash is checked.
 
+    The bytes checked are the bytes run: the file isn't read again after its hash is.
+
     Returns:
-        The module, or None when it can't be downloaded.
+        The module.
 
     Raises:
-        SystemExit: When the file's SHA-256 isn't BUILD_PY_SHA256: it isn't run.
+        SystemExit: When it can't be downloaded, or its SHA-256 isn't BUILD_PY_SHA256: it isn't run.
     """
     path = ROOT / "target" / f"registry-build-{BUILD_PY_COMMIT[:12]}.py"
-    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != BUILD_PY_SHA256:
+    data = path.read_bytes() if path.is_file() else b""
+    if hashlib.sha256(data).hexdigest() != BUILD_PY_SHA256:
         try:
             with urllib.request.urlopen(BUILD_PY, timeout=30) as r:  # noqa: S310 - a fixed https address
                 data = r.read()
         except OSError as e:
-            print(f"warning: can't download the registry's checks ({e}); skipping them", file=sys.stderr)
-            return None
+            raise SystemExit(
+                f"error: can't download the registry's checks ({e}): connect and run again, or, on your own machine, "
+                "pass --offline to package without them"
+            ) from e
         got = hashlib.sha256(data).hexdigest()
         if got != BUILD_PY_SHA256:
             raise SystemExit(f"error: the registry's build.py at {BUILD_PY_COMMIT} has SHA-256 {got}, not {BUILD_PY_SHA256}: not running it")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    spec = importlib.util.spec_from_file_location("registry_build", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = types.ModuleType("registry_build")
+    module.__file__ = str(path)
+    exec(compile(data, str(path), "exec"), module.__dict__)  # noqa: S102 - the bytes whose SHA-256 was checked
     return module
 
 
@@ -108,8 +115,12 @@ def main() -> int:
     ap.add_argument("--no-build", action="store_true", help="don't run cargo; use the module already built")
     ap.add_argument("--tag", help="a release tag (v1.2.3) that must match plugin.json's version")
     ap.add_argument("--url", help="where the package will be downloaded from (default: the GitHub release's asset)")
-    ap.add_argument("--offline", action="store_true", help="skip the registry's checks")
+    ap.add_argument("--offline", action="store_true", help="skip the registry's checks (not allowed in CI)")
     args = ap.parse_args()
+    # A build in CI (a release among them) always runs the registry's checks.
+    if args.offline and (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")):
+        print("error: --offline isn't allowed in CI (CI or GITHUB_ACTIONS is set): the registry's checks must run", file=sys.stderr)
+        return 1
 
     manifest_bytes = (ROOT / "plugin.json").read_bytes()
     manifest = json.loads(manifest_bytes)
@@ -133,7 +144,9 @@ def main() -> int:
     data = package(manifest_bytes, wasm, entry, notices)
 
     checks = None if args.offline else registry_checks()
-    if checks:
+    if checks is None:
+        print("warning: --offline: the registry's checks weren't run", file=sys.stderr)
+    else:
         where = f"{plugin_id} {version}"
         read = checks.read_package(data, where)
         if read:
