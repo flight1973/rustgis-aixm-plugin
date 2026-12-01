@@ -159,6 +159,25 @@ jobs:
           cargo build --release --locked -p aixm-desktop --target x86_64-apple-darwin
           lipo -create target/aarch64-apple-darwin/release/plugin target/x86_64-apple-darwin/release/plugin -output stage/plugin
           lipo stage/plugin -verify_arch arm64 x86_64
+      # The executable shipped (on macOS the universal one), run as RustGIS runs it: a read-aixm
+      # request for the Donlon sample in, protocol lines out, the last an ok reply with layers.
+      - name: Run the staged executable
+        shell: bash
+        env:
+          EXECUTABLE: stage/${{ matrix.executable }}
+        run: |
+          python - "$EXECUTABLE" <<'EOF'
+          import json, os, subprocess, sys
+          donlon = os.path.abspath("crates/aixm-reader/tests/data/donlon-aixm.xml")
+          request = {"abi": 1, "kind": "tool", "id": "read-aixm", "params": {"file": donlon, "at": "2026-01-15"}, "layers": {}, "lang": "en"}
+          run = subprocess.run([os.path.abspath(sys.argv[1])], input=json.dumps(request) + "\n", capture_output=True, text=True, timeout=300, check=False)
+          lines = run.stdout.splitlines()
+          reply = json.loads(lines[-1]) if lines else {}
+          layers = reply.get("ok", {}).get("layers") if isinstance(reply.get("ok"), dict) else None
+          if run.returncode != 0 or not layers:
+              sys.exit(f"{sys.argv[1]} exited {run.returncode}; last line: {lines[-1] if lines else '(none)'}; stderr: {run.stderr}")
+          print(f"{sys.argv[1]}: {len(layers)} layers after {len(lines) - 1} progress lines")
+          EOF
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.platform }}
