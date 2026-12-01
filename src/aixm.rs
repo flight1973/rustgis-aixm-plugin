@@ -22,11 +22,14 @@
 //! `GeodesicString`, `Geodesic`, `LineStringSegment`, `Arc`, `ArcString`, `Circle`,
 //! `ArcByCenterPoint` and `CircleByCenterPoint` segments, and surfaces of polygon patches. Arcs are
 //! drawn as points along them on the WGS 84 ellipsoid, to within a meter of the curve (coarser, and
-//! said, past 3,600 points on one or the points the file's size allows); a geodesic edge
+//! said, past 3,600 points on one or the points the file's size allows), an arc through three
+//! positions on the circle about the point equally far from them on the ellipsoid; a geodesic edge
 //! longer than 10 km is drawn as points along the geodesic. `ArcByCenterPoint` angles follow the
 //! AIXM coding guidance: in a latitude-first system (`urn:ogc:def:crs:EPSG::4326`) bearings
 //! clockwise from true north, the arc running from the start angle to the end angle (clockwise when
-//! the start is the smaller); in a longitude-first one (CRS84), counter-clockwise from east.
+//! the start is the smaller); in a longitude-first one (CRS84), counter-clockwise from east. One whose
+//! angles are the same is the file's error, drawn as the one point and said; a radius must give its
+//! unit, as GML requires. A first longitude past 180 degrees is written within -180..180.
 //!
 //! Every value a feature holds is kept on its rows, within limits on columns, nesting and memory (those
 //! past them are counted). A property's simple value is a column, with its
@@ -750,6 +753,11 @@ struct ShapeNotes {
     straight_arcs: bool,
     /// An arc or circle with no positions: left out, the line going on from the positions around it.
     empty_arcs: bool,
+    /// An arc by its center whose radius has no unit (`uom`) or one the plugin doesn't know: the
+    /// ring it is in isn't drawn.
+    radius_unit: bool,
+    /// An arc by its center whose start and end angles are the same: drawn as the one point.
+    zero_arcs: bool,
     /// A route segment with no curve and a `pathType` the plugin doesn't draw.
     path_unread: bool,
     /// Borders by reference not followed: past the work allowed, or too short to cut.
@@ -794,6 +802,10 @@ struct Shapes {
 }
 
 fn wrap180(d: f64) -> f64 {
+    // A value already in range is itself, exactly (adding and taking 180 would round it).
+    if (-180.0..=180.0).contains(&d) {
+        return d;
+    }
     // A value already within a turn is its own remainder: the same result without the division
     // (a long one in WebAssembly, where the reader spends its fuel).
     let t = d + 180.0;
@@ -819,6 +831,7 @@ impl ShapeNotes {
             border_allowance: self.border_allowance,
             border_unusable: self.border_unusable,
             path_unread: self.path_unread,
+            radius_unit: self.radius_unit,
             ..ShapeNotes::default()
         }
     }
@@ -849,6 +862,8 @@ impl ShapeNotes {
         self.straight_arcs |= o.straight_arcs;
         self.empty_arcs |= o.empty_arcs;
         self.path_unread |= o.path_unread;
+        self.radius_unit |= o.radius_unit;
+        self.zero_arcs |= o.zero_arcs;
     }
 }
 
@@ -925,8 +940,9 @@ impl Shapes {
                 if !c.is_finite() || c.y.abs() > 90.0 || c.x.abs() > 540.0 {
                     return None;
                 }
-                // Next to the position before, so a line across the antimeridian stays continuous.
-                out.push(out.last().map_or(c, |l: &Coord| next_to(c, l.x)));
+                // The first within -180..180 (a file may write up to 540); each after next to the
+                // one before, so a line across the antimeridian stays continuous.
+                out.push(out.last().map_or(Coord::new(wrap180(c.x), c.y), |l: &Coord| next_to(c, l.x)));
             }
         }
         Some(out)
@@ -1068,7 +1084,12 @@ impl Shapes {
     fn arc_by_center(&mut self, s: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
         let center = *Self::positions(s, axes, notes)?.first()?;
         let r = child(s, "radius")?;
-        let radius = text_of(&r).parse::<f64>().ok()? * meters_per(r.attribute("uom").unwrap_or("m"))?;
+        // GML requires a length's unit: one not given, or not known, is no length.
+        let Some(per) = r.attribute("uom").and_then(meters_per) else {
+            notes.radius_unit = true;
+            return None;
+        };
+        let radius = text_of(&r).parse::<f64>().ok()? * per;
         if !(radius.is_finite() && radius > 0.0 && radius <= MAX_RADIUS_M) {
             return None;
         }
@@ -1097,6 +1118,13 @@ impl Shapes {
             }
             _ => return None,
         };
+        // Start and end the same: no arc, the file's error (a whole circle is a
+        // CircleByCenterPoint, or angles a turn apart). Drawn as the one point, and said.
+        if sweep == 0.0 {
+            notes.zero_arcs = true;
+            let (p, _) = crate::geo::wgs84_direct(center, bearing0, radius);
+            return p.is_finite().then(|| vec![next_to(p, center.x)]);
+        }
         let n = self.pieces(radius, sweep, notes);
         let mut out = Vec::with_capacity(n + 1);
         for k in 0..=n {
@@ -1151,44 +1179,34 @@ impl Shapes {
         out
     }
 
-    /// The arc from `a` through `m` to `b`, worked out in an azimuthal equidistant plane around `m`
-    /// (distances true from it); straight when the three are in a line.
+    /// The arc from `a` through `m` to `b` on the WGS 84 ellipsoid: the circle of points at one
+    /// geodesic distance from a center, the three on it (as an `ArcByCenterPoint` is drawn). Its
+    /// center is first worked out in an azimuthal equidistant plane around `m`, then moved until
+    /// the three are equally far from it on the ellipsoid ([`fit_center`]); straight when the three
+    /// are in a line, or no center is found.
     fn arc_through(&mut self, a: Coord, m: Coord, b: Coord, circle: bool, notes: &mut ShapeNotes) -> Vec<Coord> {
-        let plane = crate::geo::Aeqd::new(m);
-        let (pa, pm, pb) = (plane.forward(next_to(a, m.x)), plane.forward(m), plane.forward(next_to(b, m.x)));
-        let d = 2.0 * (pa.x * (pm.y - pb.y) + pm.x * (pb.y - pa.y) + pb.x * (pa.y - pm.y));
         let straight = vec![a, m, b];
-        if !d.is_finite() || d.abs() < 1e-9 {
+        let (a, b) = (next_to(a, m.x), next_to(b, m.x));
+        let Some((center, cw)) = fit_center(a, m, b) else {
             notes.straight_arcs = true;
             return straight;
-        }
-        let sq = |p: Coord| p.x * p.x + p.y * p.y;
-        let ux = (sq(pa) * (pm.y - pb.y) + sq(pm) * (pb.y - pa.y) + sq(pb) * (pa.y - pm.y)) / d;
-        let uy = (sq(pa) * (pb.x - pm.x) + sq(pm) * (pa.x - pb.x) + sq(pb) * (pm.x - pa.x)) / d;
-        let r = (pa.x - ux).hypot(pa.y - uy);
-        if !r.is_finite() || r > MAX_RADIUS_M {
+        };
+        let (r, az_a, _) = crate::geo::wgs84_inverse(center, a);
+        let (_, az_b, _) = crate::geo::wgs84_inverse(center, b);
+        if !(r.is_finite() && az_a.is_finite() && az_b.is_finite()) || r > MAX_RADIUS_M {
             notes.straight_arcs = true;
             return straight;
         }
         notes.arcs = true;
-        let ang = |p: Coord| (p.y - uy).atan2(p.x - ux);
-        // Counter-clockwise when a → m → b turns left.
-        let ccw = (pm.x - pa.x) * (pb.y - pm.y) - (pm.y - pa.y) * (pb.x - pm.x) > 0.0;
-        let a0 = ang(pa);
-        let tau = std::f64::consts::TAU;
+        // Bearings grow clockwise.
         let sweep = if circle {
-            if ccw { tau } else { -tau }
+            if cw { 360.0 } else { -360.0 }
         } else {
-            let s = (ang(pb) - a0).rem_euclid(tau);
-            if ccw { s } else { s - tau }
+            let d = (az_b - az_a).rem_euclid(360.0);
+            if cw { d } else { d - 360.0 }
         };
-        let n = self.pieces(r, sweep.to_degrees(), notes);
-        (0..=n)
-            .map(|k| {
-                let t = a0 + sweep * k as f64 / n as f64;
-                next_to(plane.inverse(Coord::new(ux + r * t.cos(), uy + r * t.sin())), m.x)
-            })
-            .collect()
+        let n = self.pieces(r, sweep, notes);
+        (0..=n).map(|k| next_to(crate::geo::wgs84_direct(center, az_a + sweep * k as f64 / n as f64, r).0, m.x)).collect()
     }
 
     /// A ring: a `gml:Ring` of curve members, or a `gml:LinearRing`; closed.
@@ -1584,6 +1602,49 @@ impl Shapes {
     }
 }
 
+/// The center of a circle through three points in a plane, `None` when they are in a line.
+fn circumcenter(pa: Coord, pm: Coord, pb: Coord) -> Option<Coord> {
+    let d = 2.0 * (pa.x * (pm.y - pb.y) + pm.x * (pb.y - pa.y) + pb.x * (pa.y - pm.y));
+    if !d.is_finite() || d.abs() < 1e-9 {
+        return None;
+    }
+    let sq = |p: Coord| p.x * p.x + p.y * p.y;
+    let ux = (sq(pa) * (pm.y - pb.y) + sq(pm) * (pb.y - pa.y) + sq(pb) * (pa.y - pm.y)) / d;
+    let uy = (sq(pa) * (pb.x - pm.x) + sq(pm) * (pa.x - pb.x) + sq(pb) * (pm.x - pa.x)) / d;
+    Some(Coord::new(ux, uy)).filter(|u| u.is_finite())
+}
+
+/// Steps [`fit_center`] may take; it converges in a few.
+const FIT_STEPS: usize = 12;
+
+/// The point on the WGS 84 ellipsoid equally far (geodesic distance) from `a`, `m` and `b`, and
+/// whether `a` → `m` → `b` runs clockwise round it. Each step projects the three in an azimuthal
+/// equidistant plane centered on the estimate, where distances from it are true, and moves it to
+/// their circumcenter there; at the center the three are equally far, and it stays put. Found once
+/// it moves less than a millimeter; `None` when the three are in a line, or it doesn't settle.
+fn fit_center(a: Coord, m: Coord, b: Coord) -> Option<(Coord, bool)> {
+    let mut center = m;
+    for _ in 0..FIT_STEPS {
+        let plane = crate::geo::Aeqd::new(center);
+        let (pa, pm, pb) = (plane.forward(a), plane.forward(m), plane.forward(b));
+        let u = circumcenter(pa, pm, pb)?;
+        // Counter-clockwise (east, north axes) when a → m → b turns left.
+        let ccw = (pm.x - pa.x) * (pb.y - pm.y) - (pm.y - pa.y) * (pb.x - pm.x) > 0.0;
+        let moved = u.x.hypot(u.y);
+        if moved > MAX_RADIUS_M * 2.0 {
+            return None;
+        }
+        center = plane.inverse(u);
+        if !center.is_finite() {
+            return None;
+        }
+        if moved < 1e-3 {
+            return Some((center, !ccw));
+        }
+    }
+    None
+}
+
 /// Why a border given by reference wasn't followed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Unfollowed {
@@ -1771,6 +1832,10 @@ struct Layer {
     straight_arcs: usize,
     /// Features with an arc or circle with no positions, left out.
     empty_arcs: usize,
+    /// Features with an arc whose radius has no unit or an unknown one: its ring not drawn.
+    radius_unit: usize,
+    /// Features with an arc by its center of no sweep (start and end angles the same).
+    zero_arcs: usize,
     /// Route segments with no curve and a `pathType` the plugin doesn't draw.
     path_unread: usize,
     /// Rows left out: the table they'd make passes the memory the file's size allows.
@@ -1834,7 +1899,9 @@ impl Layer {
             self.short_arcs += usize::from(n.short_arcs);
             self.straight_arcs += usize::from(n.straight_arcs);
             self.empty_arcs += usize::from(n.empty_arcs);
+            self.zero_arcs += usize::from(n.zero_arcs);
         }
+        self.radius_unit += usize::from(n.radius_unit);
         self.rings_lost += n.rings_lost;
         self.referenced += n.referenced;
         self.path_unread += usize::from(n.path_unread);
@@ -3633,6 +3700,16 @@ fn finish(
             layer.straight_arcs,
             "feature has an arc or circle drawn straight: its points are in a line, or too far apart to be one",
             "features have an arc or circle drawn straight: their points are in a line, or too far apart to be one",
+        );
+        say(
+            layer.radius_unit,
+            "feature has an arc by its center whose radius gives no unit (uom), or one the plugin doesn't know: the ring it is in isn't drawn",
+            "features have an arc by its center whose radius gives no unit (uom), or one the plugin doesn't know: the rings they are in aren't drawn",
+        );
+        say(
+            layer.zero_arcs,
+            "feature has an arc by its center whose start and end angles are the same (no arc, the file's error): drawn as the one point they give",
+            "features have an arc by its center whose start and end angles are the same (no arc, the file's error): drawn as the one point they give",
         );
         say(
             layer.empty_arcs,

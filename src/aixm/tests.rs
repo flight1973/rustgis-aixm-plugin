@@ -2632,3 +2632,120 @@ fn the_short_epsg_name_is_read_latitude_first_and_said() {
     let (_, notes) = names(&message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])), "2026-01-15");
     assert!(notes.is_empty(), "{notes:?}");
 }
+
+fn arc_with(radius: &str, start: &str, end: &str) -> Vec<u8> {
+    String::from_utf8(arc_airspace(true))
+        .unwrap()
+        .replace(r#"<gml:radius uom="[nmi_i]">25.0</gml:radius>"#, radius)
+        .replace(r#"<gml:startAngle uom="deg">-90.0</gml:startAngle>"#, &format!(r#"<gml:startAngle uom="deg">{start}</gml:startAngle>"#))
+        .replace(r#"<gml:endAngle uom="deg">137.0</gml:endAngle>"#, &format!(r#"<gml:endAngle uom="deg">{end}</gml:endAngle>"#))
+        .into_bytes()
+}
+
+/// A point of [`arc_with`]'s arc of 25 NM: on its circle, but not one of the geodesics' ends there.
+fn on_arc_only(c: Coord, center: Coord) -> bool {
+    let ends = [Coord::new(-36.89437338, 55.23116373), Coord::new(-35.67411607, 54.92816351)];
+    (meters_between(c, center) - 25.0 * 1852.0).abs() < 1.0 && ends.iter().all(|e| meters_between(c, *e) > 1.0)
+}
+
+#[test]
+fn a_radius_with_no_unit_leaves_its_ring_undrawn_and_says_so() {
+    let out = read("t.xml", &arc_with("<gml:radius>25.0</gml:radius>", "-90.0", "137.0"), &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t Airspace").features[0].geometry, None);
+    assert!(
+        said(&out).iter().any(|m| m.contains("1 feature has an arc by its center whose radius gives no unit (uom)")),
+        "{:?}",
+        said(&out)
+    );
+    let out = read("t.xml", &arc_airspace(true), &at("2026-01-15")).unwrap();
+    assert!(layer(&out, "t Airspace").features[0].geometry.is_some());
+    assert!(!said(&out).iter().any(|m| m.contains("no unit")), "{:?}", said(&out));
+}
+
+#[test]
+fn an_arc_with_the_same_start_and_end_is_one_point_and_said() {
+    let radius = r#"<gml:radius uom="[nmi_i]">25.0</gml:radius>"#;
+    let out = read("t.xml", &arc_with(radius, "45.0", "45.0"), &at("2026-01-15")).unwrap();
+    let g = layer(&out, "t Airspace").features[0].geometry.clone();
+    let center = Coord::new(-36.16666667, 55.23333333);
+    let on: Vec<Coord> = ring(g.as_ref().unwrap()).iter().copied().filter(|c| on_arc_only(*c, center)).collect();
+    assert_eq!(on.len(), 1, "{on:?}");
+    assert!(said(&out).iter().any(|m| m.contains("start and end angles are the same")), "{:?}", said(&out));
+    let out = read("t.xml", &arc_airspace(true), &at("2026-01-15")).unwrap();
+    assert!(!said(&out).iter().any(|m| m.contains("start and end angles")), "{:?}", said(&out));
+}
+
+#[test]
+fn an_arc_by_center_runs_clockwise_only_when_its_start_is_the_smaller() {
+    // The AIXM guidance ("Arc by center example"; Digital NOTAM, "Item E"): in EPSG::4326 the
+    // angles are bearings, and the arc is clockwise when startAngle is lower than endAngle,
+    // otherwise counter-clockwise. 350 to 10 runs counter-clockwise, the long way round through
+    // south; -10 to 10 the short way through north.
+    let radius = r#"<gml:radius uom="[nmi_i]">25.0</gml:radius>"#;
+    let center = Coord::new(-36.16666667, 55.23333333);
+    let arc = |start: &str, end: &str| -> Vec<Coord> {
+        let out = read("t.xml", &arc_with(radius, start, end), &at("2026-01-15")).unwrap();
+        let g = layer(&out, "t Airspace").features[0].geometry.clone().unwrap();
+        ring(&g).iter().copied().filter(|c| on_arc_only(*c, center)).collect()
+    };
+    let long = arc("350.0", "10.0");
+    assert!(long.iter().any(|c| c.y < center.y - 0.4), "the long way passes south of the center");
+    let short = arc("-10.0", "10.0");
+    assert!(short.iter().all(|c| c.y > center.y + 0.4), "the short way stays north of the center");
+    assert!(short.len() < long.len());
+}
+
+#[test]
+fn a_three_point_arc_is_a_circle_on_the_ellipsoid() {
+    // A 150 NM arc through three points on the geodesic circle about a center: drawn on that circle.
+    let center = Coord::new(10.0, 50.0);
+    let r = 150.0 * 1852.0;
+    let on = |bearing: f64| crate::geo::wgs84_direct(center, bearing, r).0;
+    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut notes = ShapeNotes::default();
+    let arc = shapes.arc_through(on(300.0), on(30.0), on(120.0), false, &mut notes);
+    assert!(notes.arcs && !notes.straight_arcs);
+    assert!(arc.len() > 100);
+    for c in &arc {
+        assert!((meters_between(*c, center) - r).abs() < 0.01, "{c:?}: {}", meters_between(*c, center) - r);
+    }
+    for w in arc.windows(2) {
+        let (len, azimuth, _) = crate::geo::wgs84_inverse(w[0], w[1]);
+        let mid = crate::geo::wgs84_direct(w[0], azimuth, len / 2.0).0;
+        assert!((meters_between(mid, center) - r).abs() < 1.0);
+    }
+    // Through the middle point, clockwise from 300 through north to 120.
+    assert!(arc.iter().any(|c| meters_between(*c, on(30.0)) < 1.0));
+    let bearing = |c: &Coord| crate::geo::wgs84_inverse(center, *c).1.rem_euclid(360.0);
+    assert!(
+        arc.iter().all(|c| {
+            let b = bearing(c);
+            b >= 299.99 || b <= 120.01
+        }),
+        "not the other way round"
+    );
+    // A circle through three, the same circle all round.
+    let circle = shapes.arc_through(on(0.0), on(120.0), on(240.0), true, &mut notes);
+    assert!(circle.iter().all(|c| (meters_between(*c, center) - r).abs() < 0.01));
+}
+
+#[test]
+fn a_longitude_past_180_is_written_within_it() {
+    let at_lon = |lon: &str| {
+        String::from_utf8(message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])))
+            .unwrap()
+            .replace("<gml:pos>45.71 -35.17</gml:pos>", &format!("<gml:pos>45.71 {lon}</gml:pos>"))
+    };
+    let out = read("t.xml", at_lon("200").as_bytes(), &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features[0].geometry, Some(Geometry::Point(Coord::new(-160.0, 45.71))));
+    let out = read("t.xml", at_lon("-500").as_bytes(), &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features[0].geometry, Some(Geometry::Point(Coord::new(-140.0, 45.71))));
+    // A ring starting past 180 starts within it, and stays continuous.
+    let out = read("t.xml", &work_area("urn:ogc:def:crs:EPSG::4326", "0 190 0 191 1 191 1 190 0 190"), &at("2026-01-15")).unwrap();
+    let g = layer(&out, "t WorkArea").features[0].geometry.clone().unwrap();
+    assert_eq!(ring(&g)[0], Coord::new(-170.0, 0.0));
+    assert!(ring(&g).iter().all(|c| (-171.0..=-169.0).contains(&c.x)), "{:?}", ring(&g));
+    // One within it is as written.
+    let out = read("t.xml", at_lon("179.5").as_bytes(), &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features[0].geometry, Some(Geometry::Point(Coord::new(179.5, 45.71))));
+}
