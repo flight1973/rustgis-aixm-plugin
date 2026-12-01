@@ -34,7 +34,9 @@
 //! Every value a feature holds is kept on its rows, within limits on columns, nesting and memory (those
 //! past them are counted). A property's simple value is a column, with its
 //! unit (`_uom`), why it is missing (`_nilReason`) and its other attributes, and for a reference to
-//! another feature the identifier it names (`urn:uuid:` left off) and its title (`_title`). A
+//! another feature the identifier it names (`urn:uuid:` left off; a local `#id` resolved to the
+//! identifier of the feature with that `gml:id`, or kept and counted when none has it) and its
+//! title (`_title`). A
 //! value nested in records is a column named by its path (`authority_1_type`,
 //! `availability_usage_selection_timeInterval_day`), each record numbered when it repeats anywhere
 //! in the layer, so the values of one record share their columns on every row. The values written
@@ -1857,6 +1859,8 @@ struct Layer {
     border_unusable: usize,
     /// Shapes in the records of features drawn from their own shapes, not drawn.
     shapes_in_records: usize,
+    /// Local references (`#id`) that name no feature in the file, kept as written.
+    unresolved: usize,
     /// Features as a TEMPDELTA changed them.
     temporary: usize,
     snapshots: usize,
@@ -1956,7 +1960,15 @@ struct Row {
     limit: Option<usize>,
     /// Values not kept: past the memory the file's size allows.
     over_bytes: usize,
+    /// What each `gml:id` in the file names: its feature's identifier (`None`, several features').
+    links: Links,
+    /// Local references (`#id`) that name no feature's `gml:id`, kept as written.
+    unresolved: usize,
 }
+
+/// The identifier of the feature each `gml:id` belongs to, for local references (`#id`); `None` for
+/// one several features have.
+type Links = std::rc::Rc<HashMap<String, Option<String>>>;
 
 impl Row {
     /// Names a column; false past [`MAX_COLUMNS`] names, when its value isn't kept (counted).
@@ -2052,7 +2064,7 @@ impl Row {
             self.record(p, &mut path, false);
             return;
         }
-        for (key, value) in leaf_values(p, &name) {
+        for (key, value) in leaf_values(p, &name, &self.links, &mut self.unresolved) {
             match value {
                 Some(v) => self.set(&key, v),
                 None => self.null(&key),
@@ -2090,7 +2102,10 @@ impl Row {
                     // An object that links elsewhere and holds values too keeps both.
                     if links && !shape {
                         path.push((name.to_string(), 1));
-                        for (key, value) in leaf_values(c, name).into_iter().filter(|(k, _)| k == name || k.ends_with("_title")) {
+                        for (key, value) in leaf_values(c, name, &self.links, &mut self.unresolved)
+                            .into_iter()
+                            .filter(|(k, _)| k == name || k.ends_with("_title"))
+                        {
                             let mut at = path.clone();
                             if let Some(step) = at.last_mut() {
                                 step.0 = key;
@@ -2121,7 +2136,7 @@ impl Row {
             if elements(c).next().is_some() && c.attribute((XLINK, "href")).is_none() {
                 self.record_at(c, path, false, depth + 1);
             } else if let Some((last, _)) = path.last().cloned() {
-                for (key, value) in leaf_values(c, &last) {
+                for (key, value) in leaf_values(c, &last, &self.links, &mut self.unresolved) {
                     // A unit and the like are a step under the property, so they are numbered as it
                     // is (`limit_1_uom` beside `limit_1`).
                     let mut at = path.clone();
@@ -2159,9 +2174,9 @@ impl Row {
     }
 }
 
-/// The identifier a reference names: a UUID (`urn:uuid:` left off), a local `#id`, or the
+/// The name a reference gives: a UUID (`urn:uuid:` left off, in either case), a local `#id`, or the
 /// `gml:id` an XPath picks (the FAA's `#/faa:SubscriberFile/faa:Member/aixm:Navaid[@gml:id='N1']`,
-/// brackets written as `%5B`/`%5D` or not): what the feature it names is known by in its columns.
+/// brackets written as `%5B`/`%5D` or not).
 fn reference(href: &str) -> String {
     let h = href.trim();
     if let Some(at) = h.find("@gml:id") {
@@ -2171,19 +2186,39 @@ fn reference(href: &str) -> String {
             return id.trim().to_string();
         }
     }
-    h.strip_prefix("urn:uuid:").or_else(|| h.strip_prefix('#')).unwrap_or(h).to_string()
+    match h.strip_prefix('#') {
+        Some(id) => id.to_string(),
+        None => bare_id(h).into_owned(),
+    }
+}
+
+/// The identifier a reference names, as the feature it names is known by in its columns: a local
+/// reference (`#id`, or an XPath to a `gml:id`) is resolved to the identifier of the feature with
+/// that `gml:id`; one that names none (or one several have) is kept as written and counted.
+fn resolved(href: &str, links: &HashMap<String, Option<String>>, unresolved: &mut usize) -> String {
+    let name = reference(href);
+    if !href.trim().starts_with('#') {
+        return name;
+    }
+    match links.get(&name) {
+        Some(Some(id)) => id.clone(),
+        _ => {
+            *unresolved += 1;
+            name
+        }
+    }
 }
 
 /// A property's value and those written on it, each under its own name from `name`: its text (or
 /// `None` when given as missing), the identifier a reference names (`urn:uuid:` left off) with its
 /// title (`_title`), its unit (`_uom`), why it is missing (`_nilReason`), its language (`_lang`)
 /// and any other attribute (`_` and its name). An element's id and the XML plumbing aren't values.
-fn leaf_values(p: Node, name: &str) -> Vec<(String, Option<String>)> {
+fn leaf_values(p: Node, name: &str, links: &HashMap<String, Option<String>>, unresolved: &mut usize) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     if is_nil(&p) {
         out.push((name.to_string(), None));
     } else if let Some(href) = p.attribute((XLINK, "href")) {
-        out.push((name.to_string(), Some(reference(href))));
+        out.push((name.to_string(), Some(resolved(href, links, unresolved))));
     } else {
         out.push((name.to_string(), Some(text_of(&p))));
     }
@@ -2309,6 +2344,7 @@ impl Layers {
         let layer = self.list.get_mut(i)?;
         layer.capped += row.capped;
         layer.over_bytes += row.over_bytes;
+        layer.unresolved += row.unresolved;
         layer.temporary += usize::from(change.0);
         layer.snapshots += usize::from(change.1);
         let mut attrs = Vec::with_capacity(row.attrs.len());
@@ -2648,6 +2684,15 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     notes.empty_dates = trouble.empty;
     notes.bad_numbers = trouble.numbers;
     notes.snapshot_periods = trouble.periods;
+    // What each gml:id names, for local references: its feature's identifier.
+    let mut gml_links: HashMap<String, Option<String>> = HashMap::default();
+    for f in features.values() {
+        let id = bare_id(&f.id).into_owned();
+        for g in &f.gml_ids {
+            gml_links.entry(g.clone()).and_modify(|v| *v = v.take().filter(|v| *v == id)).or_insert_with(|| Some(id.clone()));
+        }
+    }
+    let links: Links = std::rc::Rc::new(gml_links);
     // Second pass: each feature in force at the date, from its slices.
     // The nested paths of every row, each kept once.
     let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths {
@@ -2792,8 +2837,13 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
             .flat_map(|(i, ps)| ps.iter().copied().filter(move |p| last.get(&property_key(*p)) == Some(&i)))
             .collect();
         // A row being read keeps no more than the layers still may.
-        let mut row = Row { limit: Some(layers.bytes_left), interned: std::rc::Rc::clone(&paths), ..Row::default() };
-        row.set("identifier", id.trim_start_matches("urn:uuid:").to_string());
+        let mut row = Row {
+            limit: Some(layers.bytes_left),
+            interned: std::rc::Rc::clone(&paths),
+            links: std::rc::Rc::clone(&links),
+            ..Row::default()
+        };
+        row.set("identifier", bare_id(id).into_owned());
         let valid = |t: Option<f64>| t.map(|t| crate::time::format(t, "YYYY-MM-DDTHH:mm:ss") + "Z");
         match valid(base.begin) {
             Some(v) => row.set("validFrom", v),
@@ -3775,6 +3825,11 @@ fn finish(
             layer.snapshots,
             "feature is a SNAPSHOT: its state at its own instant, which may not be its state on the date asked (one later than that date may not have existed on it)",
             "features are SNAPSHOTs: their state at their own instant, which may not be their state on the date asked (those later than that date may not have existed on it)",
+        );
+        say(
+            layer.unresolved,
+            "reference to a gml:id in the file (#…) names no feature there (or one several share): kept as the gml:id written",
+            "references to a gml:id in the file (#…) name no feature there (or one several share): kept as the gml:ids written",
         );
         say(
             layer.over_bytes,

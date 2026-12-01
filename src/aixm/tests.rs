@@ -2749,3 +2749,44 @@ fn a_longitude_past_180_is_written_within_it() {
     let out = read("t.xml", at_lon("179.5").as_bytes(), &at("2026-01-15")).unwrap();
     assert_eq!(layer(&out, "t DesignatedPoint").features[0].geometry, Some(Geometry::Point(Coord::new(179.5, 45.71))));
 }
+
+#[test]
+fn a_local_reference_names_its_features_identifier() {
+    let uuid = "0a1b2c3d-0000-4000-8000-00000000abcd";
+    let target = point(uuid, &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "TARGET")]).replacen(r#"gml:id="f""#, r#"gml:id="DP1""#, 1);
+    let by = |href: &str| {
+        let body = format!(r#"{}<aixm:reference xlink:href="{href}"/>"#, named_point("REF"));
+        point("ref", &[slice("DesignatedPoint", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]).replacen(
+            r#"gml:id="f""#,
+            r#"gml:id="DP2""#,
+            1,
+        )
+    };
+    let read_ref = |href: &str| {
+        let out = read("t.xml", &message(&(target.clone() + &by(href))), &at("2026-01-15")).unwrap();
+        let ds = layer(&out, "t DesignatedPoint");
+        (value(ds, row_where(ds, "name", "REF"), "reference"), said(&out))
+    };
+    // By its gml:id, by an XPath to it, and by its UUID in upper case: its identifier, said nothing.
+    for href in [
+        "#DP1",
+        "#/message:AIXMBasicMessage/message:hasMember/aixm:DesignatedPoint[@gml:id='DP1']",
+        &format!("URN:UUID:{}", uuid.to_uppercase()),
+    ] {
+        let (v, notes) = read_ref(href);
+        assert_eq!(v, Value::Text(uuid.into()), "{href}");
+        assert!(notes.is_empty(), "{href}: {notes:?}");
+    }
+    // One that names no feature is kept as written, and counted.
+    let (v, notes) = read_ref("#NOWHERE");
+    assert_eq!(v, Value::Text("NOWHERE".into()));
+    assert!(notes.iter().any(|m| m.contains("1 reference to a gml:id in the file (#…) names no feature there")), "{notes:?}");
+    // The identifier column leaves off urn:uuid: in either case.
+    let out = read(
+        "t.xml",
+        &message(&point(&format!("URN:UUID:{uuid}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "U")])),
+        &at("2026-01-15"),
+    )
+    .unwrap();
+    assert_eq!(value(layer(&out, "t DesignatedPoint"), 0, "identifier"), Value::Text(uuid.into()));
+}
