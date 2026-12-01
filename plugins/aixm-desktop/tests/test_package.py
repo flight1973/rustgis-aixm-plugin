@@ -132,10 +132,30 @@ class PackageTests(unittest.TestCase):
         """A development package does not claim binaries for other systems."""
         archives, entry = PACKAGE.package(self.root, self.binaries, ["linux"])
         self.assertEqual([a.name for a in archives], ["aixm-desktop-0.1.0-linux.rgplugin"])
-        self.assertEqual(list(json.loads(entry.read_text())["source"]), ["linux"])
+        # No registry entry: one for a platform alone would name release URLs that don't exist.
+        self.assertIsNone(entry)
+        self.assertFalse((self.repo / "dist/aixm-desktop.json").exists())
         with zipfile.ZipFile(archives[0]) as zipped:
             self.assertEqual(json.loads(zipped.read("plugin.json"))["run"], {"linux": ["bin/linux/plugin"]})
             self.assertNotIn("bin/windows/plugin.exe", zipped.namelist())
+
+    def test_a_local_package_removes_an_earlier_registry_entry(self):
+        """An entry left from packaging every platform isn't kept beside packages it doesn't name."""
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/example"}):
+            _, entry = PACKAGE.package(self.root, self.binaries, list(PACKAGE.PLATFORMS))
+            self.assertTrue(entry.is_file())
+            _, again = PACKAGE.package(self.root, self.binaries, ["macos"])
+        self.assertIsNone(again)
+        self.assertFalse(entry.exists())
+
+    def test_a_tag_without_binaries_is_refused_before_building(self):
+        """--tag needs CI's executables: it says so before cargo runs."""
+        with (
+            patch.object(PACKAGE.sys, "argv", ["package.py", "--tag", "v0.1.0"]),
+            patch.object(PACKAGE.subprocess, "run") as cargo,
+        ):
+            self.assertEqual(PACKAGE.main(), 1)
+        cargo.assert_not_called()
 
     def test_missing_platform_binary_is_rejected(self):
         """An incomplete release fails instead of silently publishing one platform."""

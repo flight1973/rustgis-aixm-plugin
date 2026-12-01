@@ -13,7 +13,10 @@ It writes into the repository's dist/ folder:
                                             bin/<platform>/ (executable), LICENSE, NOTICE and
                                             THIRD-PARTY-LICENSES
     dist/<id>.json                          the registry entry to submit (registry/<id>.json), with each
-                                            package's release URL and SHA-256, in CATEGORIES
+                                            package's release URL and SHA-256, in CATEGORIES: only
+                                            when all three platforms are packaged (a release); a
+                                            package for this computer alone writes none, and removes
+                                            an earlier one, so it can't be submitted by mistake
 
 From opengeos/rustgis-rust-process-plugin-template's scripts/package.py (MIT), with the notices
 packaged beside LICENSE, the workspace's paths, and the registry's own checks run on each package,
@@ -175,7 +178,9 @@ def package(
         checks: The registry's build.py as a module, to check each package with; None skips them.
 
     Returns:
-        Paths to the packages, in the order of `platforms`, and to the registry entry.
+        Paths to the packages, in the order of `platforms`, and to the registry entry: None when
+        `platforms` isn't all of PLATFORMS, as no entry is written then (and an earlier one is
+        removed): the registry lists every platform's package.
 
     Raises:
         ValueError: If the metadata, a required executable or a package is invalid.
@@ -259,9 +264,13 @@ def package(
                 target.write_bytes(content)
                 if name.startswith("bin/"):
                     target.chmod(0o755)
-    # A package per platform: the registry lists each, and RustGIS downloads its own.
-    entry = {"id": plugin_id, "source": sources, "categories": CATEGORIES}
+    # A package per platform: the registry lists each, and RustGIS downloads its own. An entry for
+    # fewer would name release URLs that don't exist, so none is written (nor one left from before).
     entry_path = dist / f"{plugin_id}.json"
+    if set(platforms) != set(PLATFORMS):
+        entry_path.unlink(missing_ok=True)
+        return package_paths, None
+    entry = {"id": plugin_id, "source": sources, "categories": CATEGORIES}
     entry_path.write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
     return package_paths, entry_path
 
@@ -281,6 +290,10 @@ def main() -> int:
     if args.offline and (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")):
         print("error: --offline isn't allowed in CI (CI or GITHUB_ACTIONS is set): the registry's checks must run", file=sys.stderr)
         return 1
+    # Release packaging packs CI's three executables: said before anything is built.
+    if args.tag and not args.binaries:
+        print("error: release packaging requires --binaries with all three platforms", file=sys.stderr)
+        return 1
     repo = ROOT.parent.parent
     try:
         cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
@@ -298,8 +311,6 @@ def main() -> int:
             destination = binaries / platform / PLATFORMS[platform]
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target / "release" / PLATFORMS[platform], destination)
-        if args.tag and not args.binaries:
-            raise ValueError("release packaging requires --binaries with all three platforms")
         checks = None if args.offline else registry_checks(repo)
         if checks is None:
             print("warning: --offline: the registry's checks weren't run", file=sys.stderr)
@@ -308,7 +319,14 @@ def main() -> int:
         package_paths, entry_path = package(ROOT, binaries, platforms, args.tag, here, checks)
         for package_path in package_paths:
             print(f"{package_path}  {package_path.stat().st_size:,} bytes")
-        print(entry_path)
+        if entry_path:
+            print(entry_path)
+        else:
+            print(
+                "note: no registry entry written: it is made only with all three platforms' packages (--binaries), "
+                "as CI's release makes it",
+                file=sys.stderr,
+            )
         return 0
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"error: {error}", file=sys.stderr)
