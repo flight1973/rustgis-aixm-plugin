@@ -1,0 +1,158 @@
+"""Verify the per-platform release archives, permissions, completeness and version checks.
+
+From opengeos/rustgis-rust-process-plugin-template's tests/test_package.py (MIT), for this
+plugin's folder in the workspace and the notices its packages carry.
+"""
+
+import importlib.util
+import json
+import os
+import tempfile
+import types
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = ROOT.parent.parent
+SPEC = importlib.util.spec_from_file_location("package", ROOT / "scripts/package.py")
+PACKAGE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PACKAGE)
+NOTICES = ["LICENSE", "NOTICE", "THIRD-PARTY-LICENSES"]
+
+
+class PackageTests(unittest.TestCase):
+    """Exercise packaging independently of native compiler availability."""
+
+    def setUp(self):
+        """Create a disposable workspace and one executable per release platform."""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name)
+        self.root = self.repo / "plugins" / "aixm-desktop"
+        self.root.mkdir(parents=True)
+        for name in ("plugin.json", "Cargo.toml", "THIRD-PARTY-LICENSES"):
+            (self.root / name).write_bytes((ROOT / name).read_bytes())
+        for name in ("LICENSE", "NOTICE"):
+            (self.repo / name).write_bytes((REPO / name).read_bytes())
+        self.binaries = self.repo / "binaries"
+        for platform, name in PACKAGE.PLATFORMS.items():
+            target = self.binaries / platform / name
+            target.parent.mkdir(parents=True)
+            target.write_bytes(f"example {platform} binary".encode())
+
+    def test_release_is_reproducible_with_a_package_per_platform(self):
+        """A release has one package per platform, each with only its own executable and the notices."""
+        platforms = list(PACKAGE.PLATFORMS)
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/example"}):
+            archives, entry = PACKAGE.package(self.root, self.binaries, platforms, "v0.1.0")
+            first = [a.read_bytes() for a in archives]
+            PACKAGE.package(self.root, self.binaries, platforms, "v0.1.0")
+            self.assertEqual(first, [a.read_bytes() for a in archives])
+            registry = json.loads(entry.read_text())
+        self.assertEqual(entry, self.repo / "dist" / "aixm-desktop.json")
+        self.assertEqual(set(registry["source"]), set(platforms))
+        self.assertEqual(registry["categories"], ["Data"])
+        shared = []
+        for platform, archive in zip(platforms, archives):
+            self.assertEqual(archive.name, f"aixm-desktop-0.1.0-{platform}.rgplugin")
+            source = registry["source"][platform]
+            self.assertEqual(source["url"], f"https://github.com/owner/example/releases/download/v0.1.0/{archive.name}")
+            self.assertEqual(source["sha256"], PACKAGE.hashlib.sha256(archive.read_bytes()).hexdigest())
+            with zipfile.ZipFile(archive) as zipped:
+                manifest = json.loads(zipped.read("plugin.json"))
+                program = f"bin/{platform}/{PACKAGE.PLATFORMS[platform]}"
+                self.assertEqual(manifest.pop("run"), {platform: [program]})
+                self.assertEqual(sorted(zipped.namelist()), sorted(["plugin.json", program, *NOTICES]))
+                self.assertEqual(zipped.getinfo(program).external_attr >> 16, 0o100755)
+                self.assertEqual(zipped.getinfo(program).create_system, 3)
+                self.assertEqual(zipped.read(program), f"example {platform} binary".encode())
+                self.assertEqual(zipped.read("NOTICE"), (REPO / "NOTICE").read_bytes())
+                self.assertEqual(zipped.read("THIRD-PARTY-LICENSES"), (ROOT / "THIRD-PARTY-LICENSES").read_bytes())
+                shared.append(manifest)
+        # One plugin: the registry refuses packages whose plugin.json differs beyond `run`.
+        self.assertTrue(all(m == shared[0] for m in shared))
+
+    def test_development_folder_is_the_staged_platform(self):
+        """dist/<id>/ holds one platform's files, the one asked for."""
+        platforms = list(PACKAGE.PLATFORMS)
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/example"}):
+            PACKAGE.package(self.root, self.binaries, platforms, stage="windows")
+            (self.repo / "dist/aixm-desktop/state.json").write_text("kept")
+            PACKAGE.package(self.root, self.binaries, platforms, stage="macos")
+        folder = self.repo / "dist/aixm-desktop"
+        self.assertEqual(json.loads((folder / "plugin.json").read_text())["run"], {"macos": ["bin/macos/plugin"]})
+        self.assertEqual(sorted(p.name for p in (folder / "bin").iterdir()), ["macos"])
+        # A file the plugin keeps in its folder survives repackaging.
+        self.assertEqual((folder / "state.json").read_text(), "kept")
+
+    def test_an_oversized_package_writes_nothing(self):
+        """A platform over the size limit fails the release before any file is written."""
+        real = PACKAGE.archive
+
+        def limited(files):
+            if "bin/windows/plugin.exe" in files:
+                raise ValueError("package exceeds the registry's 64 MiB limit")
+            return real(files)
+
+        with patch.object(PACKAGE, "archive", limited), self.assertRaisesRegex(ValueError, "64 MiB"):
+            PACKAGE.package(self.root, self.binaries, list(PACKAGE.PLATFORMS))
+        self.assertFalse((self.repo / "dist").exists())
+
+    def test_a_package_failing_the_registrys_checks_writes_nothing(self):
+        """The registry's checks run on every package before anything is written."""
+        checked = []
+        checks = types.SimpleNamespace(problems=[], CATEGORIES={"Data"})
+
+        def problem(msg):
+            checks.problems.append(msg)
+
+        def read_package(data, where):
+            with zipfile.ZipFile(PACKAGE.io.BytesIO(data)) as z:
+                return json.loads(z.read("plugin.json")), b""
+
+        def check_process(data, manifest, where):
+            checked.append(where)
+            if "windows" in where:
+                problem(f"{where}: bad")
+
+        checks.problem = problem
+        checks.read_package = read_package
+        checks.check_manifest = checks.check_tab = checks.check_panel = lambda m, where: None
+        checks.check_process = check_process
+        checks.runs_on = lambda m, platform: platform in m["run"]
+        with self.assertRaisesRegex(ValueError, "registry's checks failed:\naixm-desktop \\(windows\\): bad"):
+            PACKAGE.package(self.root, self.binaries, list(PACKAGE.PLATFORMS), checks=checks)
+        self.assertEqual(checked, [f"aixm-desktop ({p})" for p in PACKAGE.PLATFORMS])
+        self.assertFalse((self.repo / "dist").exists())
+        self.assertEqual(checks.problems, [])
+
+    def test_local_package_only_advertises_available_platform(self):
+        """A development package does not claim binaries for other systems."""
+        archives, entry = PACKAGE.package(self.root, self.binaries, ["linux"])
+        self.assertEqual([a.name for a in archives], ["aixm-desktop-0.1.0-linux.rgplugin"])
+        self.assertEqual(list(json.loads(entry.read_text())["source"]), ["linux"])
+        with zipfile.ZipFile(archives[0]) as zipped:
+            self.assertEqual(json.loads(zipped.read("plugin.json"))["run"], {"linux": ["bin/linux/plugin"]})
+            self.assertNotIn("bin/windows/plugin.exe", zipped.namelist())
+
+    def test_missing_platform_binary_is_rejected(self):
+        """An incomplete release fails instead of silently publishing one platform."""
+        (self.binaries / "windows/plugin.exe").unlink()
+        with self.assertRaisesRegex(ValueError, "missing or empty windows"):
+            PACKAGE.package(self.root, self.binaries, list(PACKAGE.PLATFORMS))
+        self.assertFalse((self.repo / "dist").exists())
+
+    def test_tag_and_cargo_versions_must_match_manifest(self):
+        """A release cannot publish a mismatched tag or Cargo package version."""
+        with self.assertRaisesRegex(ValueError, "release tag"):
+            PACKAGE.package(self.root, self.binaries, ["linux"], "v9.9.9")
+        cargo = self.root / "Cargo.toml"
+        cargo.write_text(cargo.read_text().replace('version = "0.1.0"', 'version = "0.2.0"'))
+        with self.assertRaisesRegex(ValueError, "versions must match"):
+            PACKAGE.package(self.root, self.binaries, ["linux"])
+
+
+if __name__ == "__main__":
+    unittest.main()

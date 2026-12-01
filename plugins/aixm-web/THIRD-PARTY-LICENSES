@@ -1,4 +1,4 @@
-Third-party software in the AIXM plugin for RustGIS
+Third-party software in AIXM (Web), the AIXM WebAssembly plugin for RustGIS
 
 The plugin's WebAssembly module (plugin.wasm) is built from the crates below, each under
 its own license, whose notice follows. Where a crate offers a choice, it is used under MIT.

@@ -2704,7 +2704,14 @@ impl Limits {
 /// [`read`] within `limits`: a file larger than they allow is refused with a way out, rather than
 /// read until memory runs out partway.
 pub fn read_limited(file_name: &str, bytes: &[u8], opts: &Options, limits: &Limits) -> Result<Vec<(Dataset, ReadReport)>> {
-    if bytes.len() > limits.max_file_bytes {
+    check_size(file_name, bytes.len() as u64, limits)?;
+    read_within(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned)
+}
+
+/// Whether a file of `len` bytes is within `limits`, so a program can refuse one before reading
+/// it; the error says the limit and the way out.
+pub fn check_size(file_name: &str, len: u64, limits: &Limits) -> Result<()> {
+    if usize::try_from(len).map_or(true, |len| len > limits.max_file_bytes) {
         let shown = clean(file_name.rsplit(['/', '\\']).next().unwrap_or(file_name), MAX_NAME);
         return Err(DataError::Format(format!(
             "{shown} is larger than the {} MB {}: read a smaller extract of it",
@@ -2712,7 +2719,7 @@ pub fn read_limited(file_name: &str, bytes: &[u8], opts: &Options, limits: &Limi
             limits.max_file_is
         )));
     }
-    read_within(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned)
+    Ok(())
 }
 
 /// What a read may hold beside the file in the WebAssembly plugin ([`Limits::WEB`]). It runs in 512 MB, which also holds the file, the

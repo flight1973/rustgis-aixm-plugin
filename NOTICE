@@ -17,5 +17,13 @@ Version 2.0, copyright the RustGIS contributors:
 The test messages in crates/aixm-reader/tests/data are third-party data under
 their own licenses; see crates/aixm-reader/tests/data/ATTRIBUTION.md.
 
-The WebAssembly module is built from third-party crates under the MIT
-license; their notices are in THIRD-PARTY-LICENSES, shipped in the package.
+Parts of the plugins' packaging and AIXM (Desktop)'s JSON-line transport
+(plugins/aixm-desktop/src/protocol.rs) come from the RustGIS plugin templates
+(opengeos/rustgis-plugin-template and
+opengeos/rustgis-rust-process-plugin-template), licensed under the MIT
+license, copyright (c) 2026 Open Geospatial Solutions.
+
+Each plugin's program (AIXM (Web)'s WebAssembly module, AIXM (Desktop)'s
+executable) is built from third-party crates under the MIT license; their
+notices are in that plugin's THIRD-PARTY-LICENSES (plugins/aixm-web and
+plugins/aixm-desktop), shipped in its packages.

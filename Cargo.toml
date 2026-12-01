@@ -3,7 +3,7 @@
 #   plugins/aixm-web      the WebAssembly plugin (id aixm-web): sandboxed, desktop, CLI and web app
 #   plugins/aixm-desktop  the process plugin (id aixm-desktop): a native program, desktop and CLI
 [workspace]
-members = ["crates/aixm-reader", "plugins/aixm-web"]
+members = ["crates/aixm-reader", "plugins/aixm-web", "plugins/aixm-desktop"]
 resolver = "3"
 
 [workspace.package]

@@ -1,0 +1,43 @@
+{
+  "id": "aixm-desktop",
+  "name": "AIXM (Desktop)",
+  "version": "0.1.0",
+  "description": "Reads AIXM 5.1, 5.1.1 and 5.2 messages (airports, navaids, points, routes, airspace, obstacles) and the FAA's AIXM 5.1 NASR files: a layer per feature kind, each feature as it is on the date you give. A native program for the desktop app and the command line that opens the file itself, so it reads large national files (up to 512 MB) that AIXM (Web) can't. Not sandboxed.",
+  "author": "Cory Douglas Martin",
+  "homepage": "https://github.com/flight1973/rustgis-aixm-plugin",
+  "license": "Apache-2.0",
+  "runtime": "process",
+  "minRustgisVersion": "0.7.0",
+  "run": {
+    "linux": ["bin/linux/plugin"],
+    "macos": ["bin/macos/plugin"],
+    "windows": ["bin/windows/plugin.exe"]
+  },
+  "permissions": ["files"],
+  "tools": [
+    {
+      "id": "read-aixm",
+      "name": "Read AIXM",
+      "summary": "Adds the features of an AIXM message as they are on an effective date: a layer per feature kind, with every value they hold.",
+      "toolbox": "AIXM",
+      "params": [
+        {
+          "name": "file",
+          "label": "AIXM message",
+          "kind": "file",
+          "mode": "path",
+          "required": true,
+          "extensions": ["xml", "aixm"],
+          "help": "An AIXMBasicMessage (AIXM 5.1, 5.1.1 or 5.2) or an FAA NASR subscriber file of AIXM 5.1, at most 512 MB."
+        },
+        {
+          "name": "at",
+          "label": "Effective date",
+          "kind": "text",
+          "required": true,
+          "help": "The date the features are read at, UTC unless it says its zone: 2026-01-15, or 2026-01-15T12:00Z."
+        }
+      ]
+    }
+  ]
+}

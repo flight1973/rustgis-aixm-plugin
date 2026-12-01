@@ -3,12 +3,13 @@
 
     python plugins/aixm-web/scripts/smoke.py [--cli path/to/rustgis-cli] [--strict]
 
-Run plugins/aixm-web/scripts/package.py first. RustGIS must load the plugin and list its commands. Each tool
-runs with its defaults (layer parameters get a sample layer of the right kind, field
-parameters one of its fields, and the parameters in FIXTURES the values given there) and must
-succeed; a tool with a fixture must also return at least one layer or table. Each command that needs no parameters runs too;
-a failure there is reported but only fails the run with --strict, since a command may need a
-selection or a layer the sample doesn't have. This is what the registry's CI runs.
+Run plugins/aixm-web/scripts/package.py first. RustGIS must load the plugin and list its
+commands. Each tool runs with its defaults (layer parameters get a sample layer of the right kind,
+field parameters one of its fields, and the parameters in FIXTURES the values given there) and
+must succeed; a tool with a fixture must also return at least one layer or table. Each command
+that needs no parameters runs too; a failure there is reported but only fails the run with
+--strict, since a command may need a selection or a layer the sample doesn't have. The registry's
+CI runs the same, without FIXTURES: it skips read-aixm, whose parameters have no defaults.
 """
 
 from __future__ import annotations

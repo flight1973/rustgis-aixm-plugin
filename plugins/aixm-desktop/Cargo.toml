@@ -1,0 +1,22 @@
+[package]
+# The crate's name doesn't matter to RustGIS (the plugin's id is in plugin.json).
+name = "aixm-desktop"
+version = "0.1.0"
+description = "A RustGIS process plugin that reads AIXM 5.1, 5.1.1 and 5.2 messages natively, large ones included"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A process plugin is a program: RustGIS starts it once per run and speaks JSON lines with it.
+# The executable is always named `plugin` (`plugin.exe` on Windows), as plugin.json's `run` says.
+[[bin]]
+name = "plugin"
+path = "src/main.rs"
+
+[dependencies]
+aixm-reader = { path = "../../crates/aixm-reader" }
+serde_json.workspace = true
+
+[lints]
+workspace = true
