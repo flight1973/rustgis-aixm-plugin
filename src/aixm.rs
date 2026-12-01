@@ -46,7 +46,7 @@
 //! row per part. Kinds with no geometry of their own (runways, routes, units, services, frequencies)
 //! are tables.
 //!
-//! A read takes up to about twice the message's size in memory beside it; one past what the plugin
+//! A read takes up to about three times the message's size in memory beside it; one past what the plugin
 //! can set aside then ([`PLANNED`]) is refused before it is read, saying so. What it holds is one
 //! total, split among its allowances (rows, tables, paths, wrapped namespaces, the coordinates
 //! written in the file and the points added to them), so together they stay within it.
@@ -2612,10 +2612,11 @@ pub const MAX_FILE_BYTES: usize = 64 << 20;
 /// Most nodes a member parsed on its own may have, as RustGIS's XML readers allow in the browser.
 const XML_NODES: u32 = 8_000_000;
 
-/// What a read holds beside the file, for each byte of it: its index, rows, paths and points, as
-/// measured (about three times the file at peak, the file's own bytes included: 1.5 to 1.6 GB for a
-/// 509 MB message).
-const HELD_PER_BYTE: usize = 2;
+/// What a read holds beside the file, for each byte of it, at most: its index, rows, paths and
+/// points. Measured natively (peak resident memory less the file's and the program's own): about
+/// 1.0 times a 10 MB message that is mostly coordinates (207 airspaces of 2,000 positions), and 2.3
+/// times a 9.8 MB one of many values (the Donlon sample's features repeated 104 times); rounded up.
+const HELD_PER_BYTE: usize = 3;
 
 /// [`read`], its tables of at most eight times the file's size, or `dense_floor` bytes when that is
 /// more.
