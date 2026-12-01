@@ -14,8 +14,10 @@ so here it is.
 Each feature is read as it is on the effective date you give, from its time slices: the latest
 correction of each (a slice with no sequence number stands on its own), the BASELINE in force,
 the PERMDELTAs since, and the TEMPDELTAs in force that day. When no BASELINE is in force but a
-PERMDELTA was made after the last one ended, that PERMDELTA changes it (a withdrawal is said as
-one). A feature with no BASELINE is shown as its nearest SNAPSHOT, and that is said.
+PERMDELTA was made at the instant the last one ended (where the Temporality Concept starts the
+next BASELINE), that PERMDELTA changes it (a withdrawal is said as one); one made after a gap
+doesn't, and the feature is not in force. A feature with no BASELINE is shown as its nearest
+SNAPSHOT, and that is said.
 
 - A layer per feature kind, and one per geometry property for a kind with several (an airport's
   reference point and its boundary). Kinds with no geometry of their own (runways, routes, units,
@@ -76,22 +78,28 @@ rustgis-cli run --sample \
   feature, or one region) when that happens.
 - **Memory.** A read is planned at up to three times the file's size beside it, within 128 MB
   split among its rows, tables, nested values and coordinates; a file past that is refused before
-  it is read. A file with more coordinates than the plugin can hold is refused with "too many
-  coordinates for the plugin's memory: read a smaller extract". Rows and values past their share
-  are left out and counted.
+  it is read. Coordinates written with a few decimals or more are read whole at any size admitted
+  (a position for every 8 bytes of the file, or 1,048,576 positions, whichever is more). A file of
+  shorter positions can run out: the read keeps what it has, the feature it ran out in is kept
+  without the shapes past that point, and the message names it and counts the features after it,
+  which are left out. Rows and values past their share are left out and counted.
 - **Result.** The GeoJSON returned is kept within 60 MB. Rows past that are left out, and each
-  layer that loses some says how many. RustGIS takes 200 messages from a tool: past that, other
-  notices are cut first, never one saying rows were left out.
+  layer that loses some says how many (more than 199 such layers are said in one message). RustGIS
+  takes 200 messages from a tool: past that, other notices are cut first, never one saying rows
+  were left out.
 - **Messages.** Text from the file that a message quotes (a system name, an airspace operation)
-  is cut at 80 characters, with control and text-direction characters replaced. Layer and field
-  names made from the file are cut at 200 characters.
+  is cut at 80 characters, with control, text-direction, line-separator and invisible characters
+  replaced. Layer and field names made from the file are cut at 200 characters; field names cut
+  alike are told apart by a number after the cut, and the cut is said.
 
 ## What it leaves out
 
 - Digital NOTAM events, and members that only point elsewhere (`xlink:href`).
 - Airspace built by subtraction or intersection, from other airspace, or from a volume given by
   reference: kept as a row without a shape.
-- Arc positions given by reference (`pointProperty`), which are read as no positions.
+- Arc positions given by reference (a `pointProperty` with an `xlink:href`), which are read as no
+  positions. A point written inside the `pointProperty` or `pointRep` (GML's or AIXM's `Point` or
+  `ElevatedPoint`) is read.
 - An arc by its center whose radius has no unit, or a unit it doesn't know: its ring isn't drawn
   (said). One whose start and end angles are the same is drawn as its one point (said).
 - Z and M values: the layers keep x and y.
