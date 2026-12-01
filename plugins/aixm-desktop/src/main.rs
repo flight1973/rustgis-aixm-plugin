@@ -21,18 +21,42 @@ use protocol::Connection;
 use serde_json::Value;
 use std::io::{self, BufRead, Read, Write};
 
-/// What the program reads: files of up to 512 MB, with up to three times that held beside the
-/// file while it is read ([`aixm::HELD_PER_BYTE`]), so a read is planned at about 2 GB at most
-/// before the result is written. A larger file is refused before it is read, with a way out (read
-/// a smaller extract), rather than running out of memory partway.
-pub const LIMITS: aixm::Limits =
-    aixm::Limits { max_file_bytes: 512 << 20, planned: aixm::HELD_PER_BYTE * (512 << 20), max_file_is: "AIXM (Desktop) reads" };
+/// The largest file the program reads: a larger one is refused before it is read, with a way out
+/// (read a smaller extract), rather than running out of memory partway.
+const MAX_FILE_BYTES: usize = 512 << 20;
 
 /// The GeoJSON a result may come to, as written: within the 256 MiB line RustGIS reads from a
 /// process plugin, with room for the reply around it and its messages. Rows past it are left out,
 /// and each layer that loses some says how many.
 pub const REPLY_BYTES: usize = 240 << 20;
-const _: () = assert!(REPLY_BYTES < 256 << 20 && LIMITS.max_file_bytes > aixm::Limits::WEB.max_file_bytes);
+
+/// What the reply's JSON values hold for each byte of GeoJSON they are written as, at most:
+/// `serde_json`'s tree of it (a value for each number, a map for each object) takes two to three
+/// times its text. The reply is written from them as it goes, so its text is never held whole.
+const REPLY_HELD_PER_BYTE: usize = 3;
+
+/// The most a run is planned to hold at once, 2.75 GiB: the file (512 MiB), what the read holds
+/// beside it ([`LIMITS`]`.planned`, at least three times the file, [`aixm::HELD_PER_BYTE`]) and
+/// the reply's JSON values (three times [`REPLY_BYTES`], 720 MiB), counted as if all were held
+/// together. (The file's bytes are dropped before the reply is made, and the read's layers as it
+/// is made, so a run holds less: 1.9 GiB at most reading a 503 MB message, as measured.)
+pub const PLANNED_TOTAL: usize = 2816 << 20;
+
+/// What the program reads, within [`PLANNED_TOTAL`]: files of up to 512 MB, and what is left of
+/// the plan once the file and the reply are counted for the read to hold beside the file. That is
+/// more than three times the largest file, so the size check is the one that refuses: a file within
+/// it is never refused as needing more than the read may hold.
+pub const LIMITS: aixm::Limits = aixm::Limits {
+    max_file_bytes: MAX_FILE_BYTES,
+    planned: PLANNED_TOTAL - MAX_FILE_BYTES - REPLY_HELD_PER_BYTE * REPLY_BYTES,
+    max_file_is: "AIXM (Desktop) reads",
+};
+const _: () = assert!(
+    REPLY_BYTES < 256 << 20
+        && LIMITS.max_file_bytes > aixm::Limits::WEB.max_file_bytes
+        && LIMITS.planned >= aixm::HELD_PER_BYTE * LIMITS.max_file_bytes
+        && LIMITS.max_file_bytes + LIMITS.planned + REPLY_HELD_PER_BYTE * REPLY_BYTES <= PLANNED_TOTAL
+);
 
 /// Dispatch one ABI request. Keep application logic here and transport in protocol.rs.
 fn handle<R: BufRead, W: Write>(request: &Value, host: &mut Connection<R, W>, limits: &aixm::Limits) -> Result<Value, String> {
@@ -88,15 +112,25 @@ fn read_aixm<R: BufRead, W: Write>(request: &Value, host: &mut Connection<R, W>,
 /// The file at `path`, refused before it is read when it is larger than `limits` allow (or grows
 /// past them while it is read).
 fn read_file(path: &str, limits: &aixm::Limits) -> Result<Vec<u8>, String> {
-    // Messages name the file, not the folders it is in.
-    let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
-    let file = std::fs::File::open(path).map_err(|e| format!("can't open {name}: {e}"))?;
-    let len = file.metadata().map_err(|e| format!("can't read {name}: {e}"))?.len();
+    let file = std::fs::File::open(path).map_err(|e| format!("can't open {}: {e}", name_of(path)))?;
+    let len = file.metadata().map_err(|e| format!("can't read {}: {e}", name_of(path)))?.len();
+    read_sized(path, len, file, limits)
+}
+
+/// The file's name, not the folders it is in, as messages name it.
+fn name_of(path: &str) -> &str {
+    std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
+}
+
+/// The bytes of the file at `path`, read from `source`, whose metadata says it is `len` bytes:
+/// refused before any is read when `len` is past `limits`, and when more than they allow come (it
+/// grew while it was read).
+fn read_sized(path: &str, len: u64, source: impl Read, limits: &aixm::Limits) -> Result<Vec<u8>, String> {
     aixm::check_size(path, len, limits).map_err(|e| e.to_string())?;
     let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
     // One byte past the limit is enough to tell a file that grew.
     let most = u64::try_from(limits.max_file_bytes).unwrap_or(u64::MAX).saturating_add(1);
-    file.take(most).read_to_end(&mut bytes).map_err(|e| format!("can't read {name}: {e}"))?;
+    source.take(most).read_to_end(&mut bytes).map_err(|e| format!("can't read {}: {e}", name_of(path)))?;
     aixm::check_size(path, bytes.len() as u64, limits).map_err(|e| e.to_string())?;
     Ok(bytes)
 }
@@ -131,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_past_the_limits_is_refused_before_it_is_read() {
+    fn a_file_past_the_limits_is_refused_and_one_at_them_is_read() {
         let len = std::fs::metadata(DONLON).map(|m| m.len()).unwrap_or(0) as usize;
         let small = aixm::Limits { max_file_bytes: len - 1, ..LIMITS };
         let e = run(json!({"file": DONLON, "at": "2026-01-15"}), &small).unwrap_err();
@@ -140,9 +174,84 @@ mod tests {
         assert!(run(json!({"file": DONLON, "at": "2026-01-15"}), &exact).is_ok());
     }
 
+    /// A source that fails whenever it is read: a refusal it gives back was made before reading.
+    struct Unread;
+    impl Read for Unread {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("it was read"))
+        }
+    }
+
     #[test]
-    fn its_limits_are_planned_at_three_times_the_file() {
-        assert_eq!(LIMITS.planned, aixm::HELD_PER_BYTE * LIMITS.max_file_bytes);
+    fn a_length_past_the_limits_is_refused_without_reading_and_one_within_them_is_read() {
+        let limits = aixm::Limits { max_file_bytes: 2 << 20, ..LIMITS };
+        let e = read_sized("/data/big.xml", (2 << 20) + 1, Unread, &limits).unwrap_err();
+        assert_eq!(e, "big.xml is larger than the 2 MB AIXM (Desktop) reads: read a smaller extract of it");
+        // Within the limits it is read: the source is.
+        let e = read_sized("/data/big.xml", 2 << 20, Unread, &limits).unwrap_err();
+        assert_eq!(e, "can't read big.xml: it was read");
+        let bytes = vec![b' '; 2 << 20];
+        assert_eq!(read_sized("big.xml", 2 << 20, bytes.as_slice(), &limits).map(|b| b.len()), Ok(2 << 20));
+    }
+
+    #[test]
+    fn a_file_that_grows_past_the_limits_while_it_is_read_is_refused() {
+        let limits = aixm::Limits { max_file_bytes: 2 << 20, ..LIMITS };
+        // Its metadata said it was within them; more came.
+        let bytes = vec![b' '; (2 << 20) + 10];
+        let e = read_sized("/data/big.xml", 1 << 20, bytes.as_slice(), &limits).unwrap_err();
+        assert_eq!(e, "big.xml is larger than the 2 MB AIXM (Desktop) reads: read a smaller extract of it");
+        // One that grew but stayed within them is read whole.
+        assert_eq!(read_sized("big.xml", 1 << 20, &bytes[..2 << 20], &limits).map(|b| b.len()), Ok(2 << 20));
+    }
+
+    /// The Donlon sample with a comment after its XML declaration, making it `len` bytes.
+    fn donlon_padded_to(len: usize) -> Vec<u8> {
+        let donlon = std::fs::read(DONLON).unwrap_or_default();
+        let declaration = donlon.iter().position(|&b| b == b'>').map_or(0, |i| i + 1);
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend_from_slice(&donlon[..declaration]);
+        bytes.extend_from_slice(b"<!--");
+        bytes.resize(len - (donlon.len() - declaration) - 3, b' ');
+        bytes.extend_from_slice(b"-->");
+        bytes.extend_from_slice(&donlon[declaration..]);
+        bytes
+    }
+
+    #[test]
+    fn a_message_as_large_as_it_reads_is_within_what_the_read_may_hold() {
+        // The plan's allowances admit every file the size check does: one at the limit is read,
+        // not refused as needing more memory than the read may hold, and one byte more is refused.
+        let bytes = donlon_padded_to(LIMITS.max_file_bytes);
+        let opts = aixm::Options::at_text("2026-01-15").unwrap_or_default();
+        let read = aixm::read_limited("donlon-aixm.xml", &bytes, &opts, &LIMITS).unwrap();
+        assert!(!read.is_empty());
+        let web = aixm::read_limited("donlon-aixm.xml", &bytes, &opts, &aixm::Limits::WEB).unwrap_err().to_string();
+        assert!(web.contains("larger than the 64 MB a plugin is handed"), "{web}");
+        let e = aixm::check_size("donlon-aixm.xml", LIMITS.max_file_bytes as u64 + 1, &LIMITS).unwrap_err().to_string();
+        assert_eq!(e, "donlon-aixm.xml is larger than the 512 MB AIXM (Desktop) reads: read a smaller extract of it");
+    }
+
+    /// A folder of the system's temporary one, removed when it is dropped.
+    struct TempFolder(std::path::PathBuf);
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn it_reads_a_file_past_the_64_mb_a_webassembly_plugin_is_handed() {
+        let folder = TempFolder(std::env::temp_dir().join(format!("aixm-desktop-test-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("donlon-large.xml");
+        std::fs::write(&path, donlon_padded_to((64 << 20) + (1 << 20))).unwrap();
+        let path = path.to_str().unwrap_or_default();
+        let out = run(json!({"file": path, "at": "2026-01-15"}), &LIMITS).unwrap();
+        assert!(!out["layers"].as_array().unwrap().is_empty(), "{out}");
+        // The same file, within the web plugin's limits, is refused before it is read.
+        let e = run(json!({"file": path, "at": "2026-01-15"}), &aixm::Limits::WEB).unwrap_err();
+        assert_eq!(e, "donlon-large.xml is larger than the 64 MB a plugin is handed: read a smaller extract of it");
     }
 
     #[test]
