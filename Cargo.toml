@@ -23,7 +23,7 @@ serde_json = "1"
 rustgis-plugin = { git = "https://github.com/opengeos/rustgis-plugins", rev = "efd5d07f11247df2677fbd878a108f4c0fde53dc" }
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
