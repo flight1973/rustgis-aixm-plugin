@@ -46,12 +46,15 @@
 //! row per part. Kinds with no geometry of their own (runways, routes, units, services, frequencies)
 //! are tables.
 //!
-//! A read takes about twice the message's size in memory beside it; one past what the computer can
-//! set aside then ([`PLANNED`]) is refused before it is read, saying so.
+//! A read takes up to about twice the message's size in memory beside it; one past what the plugin
+//! can set aside then ([`PLANNED`]) is refused before it is read, saying so. What it holds is one
+//! total, split among its allowances (rows, tables, paths, wrapped namespaces, the coordinates
+//! written in the file and the points added to them), so together they stay within it.
 //!
 //! The file is hostile: no DTD is read, members are parsed one at a time within the node and
-//! namespace limits every XML reader has, and the points arcs and geodesics add are bounded by the
-//! file's size.
+//! namespace limits every XML reader has, a shape reads only its own positions and a surface only
+//! its own patches (nesting can't read them again), and the coordinates written and the points arcs
+//! and geodesics add are bounded: a file of more coordinates than the plugin can hold is refused.
 
 use std::collections::BTreeMap;
 
@@ -768,6 +771,10 @@ struct ShapeNotes {
 #[derive(Default)]
 struct Shapes {
     budget: usize,
+    /// Positions written in the file that may still be read, and whether reading ran out of them
+    /// (the read is then refused: its shapes would pass the plugin's memory).
+    written_left: usize,
+    exhausted: bool,
     /// A system the plugin doesn't read as longitude/latitude a geometry was in (not read), and how many were.
     other_system: Option<String>,
     other_count: usize,
@@ -915,10 +922,17 @@ impl Shapes {
         }
     }
 
-    /// The positions under a node (`pos`, `posList`, `pointProperty`'s point), in order, as lon/lat.
-    fn positions(n: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
+    /// A node's own positions (its `pos` and `posList` children, and the `pos` of a point its
+    /// `pointProperty` or `pointRep` holds), in order, as lon/lat; not those of shapes nested deeper.
+    /// Each is paid for from [`Shapes::written_left`]: when that runs out, none are read.
+    fn positions(&mut self, n: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
         let mut out = Vec::new();
-        for c in n.descendants().filter(|d| d.is_element() && is_gml(d) && matches!(local(d), "pos" | "posList")) {
+        let own = elements(n).filter(is_gml).filter_map(|c| match local(&c) {
+            "pos" | "posList" => Some(c),
+            "pointProperty" | "pointRep" => child(c, "Point").filter(is_gml).and_then(|p| child(p, "pos")).filter(is_gml),
+            _ => None,
+        });
+        for c in own {
             let v: Vec<f64> = text_of(&c).split_whitespace().map(|t| t.parse().ok()).collect::<Option<_>>()?;
             let one = local(&c) == "pos" && (2..=4).contains(&v.len());
             let dim: usize = c
@@ -929,6 +943,13 @@ impl Shapes {
                 .unwrap_or(if one { v.len() } else { axes.dim });
             if !v.len().is_multiple_of(dim) {
                 return None;
+            }
+            match self.written_left.checked_sub(v.len() / dim) {
+                Some(left) => self.written_left = left,
+                None => {
+                    self.exhausted = true;
+                    return None;
+                }
             }
             if dim > 2 && !v.is_empty() {
                 notes.zm = true;
@@ -950,7 +971,7 @@ impl Shapes {
     /// A point geometry.
     fn point(&mut self, g: Node, notes: &mut ShapeNotes) -> Option<Geometry> {
         let axes = self.axes(g)?;
-        Self::positions(g, axes, notes)?.first().map(|c| Geometry::Point(*c))
+        self.positions(g, axes, notes)?.first().map(|c| Geometry::Point(*c))
     }
 
     /// A curve (or line string) as one run of points.
@@ -958,7 +979,7 @@ impl Shapes {
         let axes = self.axes(g)?;
         let Some(segments) = elements(g).find(|c| is_gml(c) && local(c) == "segments") else {
             // A LineString or LinearRing: its positions, straight.
-            let c = Self::positions(g, axes, notes)?;
+            let c = self.positions(g, axes, notes)?;
             return (c.len() >= 2).then_some(c);
         };
         let mut out: Vec<Coord> = Vec::new();
@@ -979,9 +1000,9 @@ impl Shapes {
     /// One curve segment's points.
     fn segment(&mut self, s: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
         match local(&s) {
-            "LineStringSegment" => Self::positions(s, axes, notes),
+            "LineStringSegment" => self.positions(s, axes, notes),
             "GeodesicString" | "Geodesic" => {
-                let c = Self::positions(s, axes, notes)?;
+                let c = self.positions(s, axes, notes)?;
                 Some(self.geodesic(&c, notes))
             }
             "ArcByCenterPoint" | "CircleByCenterPoint" => {
@@ -989,7 +1010,7 @@ impl Shapes {
                 self.arc_by_center(s, axes, notes)
             }
             "Arc" | "ArcString" | "Circle" => {
-                let c = Self::positions(s, axes, notes)?;
+                let c = self.positions(s, axes, notes)?;
                 if c.is_empty() {
                     notes.empty_arcs = true;
                     return Some(Vec::new());
@@ -1000,7 +1021,7 @@ impl Shapes {
                 if !notes.unread_segments.iter().any(|n| n == other) {
                     notes.unread_segments.push(other.to_string());
                 }
-                Self::positions(s, axes, notes)
+                self.positions(s, axes, notes)
             }
         }
     }
@@ -1081,7 +1102,7 @@ impl Shapes {
 
     /// An `ArcByCenterPoint` or `CircleByCenterPoint`.
     fn arc_by_center(&mut self, s: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
-        let center = *Self::positions(s, axes, notes)?.first()?;
+        let center = *self.positions(s, axes, notes)?.first()?;
         let r = child(s, "radius")?;
         // GML requires a length's unit: one not given, or not known, is no length.
         let Some(per) = r.attribute("uom").and_then(meters_per) else {
@@ -1217,7 +1238,7 @@ impl Shapes {
         let mut pts: Vec<Coord> = match local(&r) {
             "LinearRing" => {
                 let axes = self.axes(r)?;
-                Self::positions(r, axes, notes)?
+                self.positions(r, axes, notes)?
             }
             "Ring" => {
                 // Its members: curves written out, and borders given by reference, which are cut
@@ -1509,10 +1530,16 @@ impl Shapes {
 
     /// A surface's polygon patches (or a polygon): each its exterior and interiors.
     fn surface(&mut self, g: Node, notes: &mut ShapeNotes) -> Option<Geometry> {
+        // A surface's own patches (`gml:patches`), not ones nested deeper, which would read the same
+        // positions again for each level.
         let patches: Vec<Node> = if local(&g) == "Polygon" {
             vec![g]
         } else {
-            g.descendants().filter(|d| d.is_element() && is_gml(d) && matches!(local(d), "PolygonPatch" | "Polygon")).collect()
+            elements(g)
+                .filter(|c| is_gml(c) && local(c) == "patches")
+                .flat_map(elements)
+                .filter(|p| is_gml(p) && matches!(local(p), "PolygonPatch" | "Polygon"))
+                .collect()
         };
         let mut polys = Vec::new();
         let mut lost_to_border = 0;
@@ -2529,9 +2556,25 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
 }
 
 /// What a read may hold beside the file. A plugin runs in 512 MB, which also holds the file, the
-/// request it came in and the GeoJSON returned (`crate::output`): a message of 64 MB, the most
-/// RustGIS hands a plugin, is planned at [`HELD_PER_BYTE`] times its size.
+/// request it came in and the GeoJSON returned (`crate::output`). It is one total, split in
+/// sixteenths among the read's allowances (`SHARE_…`), which together never pass it.
 const PLANNED: usize = 128 << 20;
+
+/// Sixteenths of [`PLANNED`]: the rows read (and those held for tables), the tables made of them,
+/// the paths of nested values, the namespaces slices are wrapped in, the coordinates written in
+/// the file, and the points arcs and geodesics add.
+const SHARE_ROWS: usize = 5;
+const SHARE_DENSE: usize = 4;
+const SHARE_PATHS: usize = 2;
+const SHARE_WRAP: usize = 1;
+const SHARE_WRITTEN: usize = 2;
+const SHARE_ADDED: usize = 2;
+const _: () = assert!(SHARE_ROWS + SHARE_DENSE + SHARE_PATHS + SHARE_WRAP + SHARE_WRITTEN + SHARE_ADDED == 16);
+
+/// `sixteenths` of `planned`.
+fn share(planned: usize, sixteenths: usize) -> usize {
+    planned / 16 * sixteenths
+}
 
 /// The largest file read: what RustGIS hands a plugin's `file` parameter.
 pub const MAX_FILE_BYTES: usize = 64 << 20;
@@ -2606,7 +2649,7 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     let mut scopes: Vec<String> = vec![index.namespaces.clone()];
     let mut scope_ids: HashMap<String, usize> = HashMap::default();
     // What wrapping slices may add to the text parsed, whatever namespaces they declare.
-    let mut wrap_left = text.len().saturating_mul(4).max(MIN_WRAP_BYTES).min(planned);
+    let mut wrap_left = text.len().saturating_mul(4).max(MIN_WRAP_BYTES).min(share(planned, SHARE_WRAP));
     let prefix = "<m".len() + index.namespaces.len() + ">".len();
     // Features with a slice the limits left unread: what they are then can't be known.
     let mut withheld: HashSet<String> = HashSet::default();
@@ -2690,19 +2733,21 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     // Second pass: each feature in force at the date, from its slices.
     // The nested paths of every row, each kept once.
     let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths {
-        limit: text.len().saturating_mul(2).max(MIN_ROW_BYTES).min(planned),
+        limit: text.len().saturating_mul(2).max(MIN_ROW_BYTES).min(share(planned, SHARE_PATHS)),
         ..Paths::default()
     }));
-    let mut layers = Layers { bytes_left: text.len().saturating_mul(4).max(MIN_ROW_BYTES).min(planned), ..Layers::default() };
+    let mut layers =
+        Layers { bytes_left: text.len().saturating_mul(4).max(MIN_ROW_BYTES).min(share(planned, SHARE_ROWS)), ..Layers::default() };
+    let coord = std::mem::size_of::<Coord>();
     let mut shapes = Shapes {
-        budget: text.len().clamp(MIN_ADDED_POINTS, MAX_ADDED_POINTS),
+        budget: text.len().clamp(MIN_ADDED_POINTS, MAX_ADDED_POINTS).min(share(planned, SHARE_ADDED) / coord),
+        written_left: share(planned, SHARE_WRITTEN) / coord,
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
     };
     // Rows of features with nothing to draw, by kind, kept until it is known whether the kind has
     // a layer to hold them.
-    let mut shapeless: Vec<(String, Row, usize, bool, String)> = Vec::new();
-    let mut held_left = text.len().saturating_mul(2).max(MIN_ROW_BYTES).min(planned);
+    let mut shapeless: Vec<(String, Row, usize, bool, String, usize)> = Vec::new();
     // GeoBorders first: airspace borders follow them by reference; route segments last: one with
     // no curve is drawn between the points it names.
     let rank = |id: &String| match features.get(id).map(|f| f.kind.as_str()) {
@@ -2874,23 +2919,27 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
             _ => feature_rows(&props, &mut row, &mut shapes, &mut layers, kind, temporary, snapshot),
         };
         if !placed {
-            // Held until it is known whether its kind has a layer, within an allowance of their
-            // own: rows held and then let go can't crowd out rows that are drawn.
+            // Held until it is known whether its kind has a layer: paid for from the rows'
+            // allowance now, and given back as the row is added.
             let w = row.weight() + layers.feature.len() + kind.len();
-            if w > held_left {
+            if w > layers.bytes_left {
                 layers.rows_over += 1;
             } else {
-                held_left -= w;
-                shapeless.push((kind.to_string(), row, temporary, snapshot, layers.feature.clone()));
+                layers.bytes_left -= w;
+                shapeless.push((kind.to_string(), row, temporary, snapshot, layers.feature.clone(), w));
             }
+        }
+        if shapes.exhausted {
+            return Err(DataError::Format(format!("{file_name}: too many coordinates for the plugin's memory: read a smaller extract")));
         }
     }
     // Features with nothing to draw: in their kind's layer when it has one, else a table of their
     // kind (a unit, a service, a frequency: kinds with no geometry of their own), within the layer,
     // column and memory limits every layer has.
     let mut tables: HashSet<String> = HashSet::default();
-    for (kind, row, temporary, snapshot, feature) in shapeless {
+    for (kind, row, temporary, snapshot, feature, w) in shapeless {
         layers.feature = feature;
+        layers.bytes_left += w;
         let change = (temporary > 0, snapshot);
         if layers.has_kind(&kind) && !tables.contains(&kind) {
             let label = layers.list.iter().find(|l| l.kind == kind).map(|l| l.label.clone()).unwrap_or_default();
@@ -2911,7 +2960,7 @@ fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize
     notes.assumed_order = shapes.assumed_order.take().map(|s| (s, shapes.assumed_order_count));
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
-    let mut dense_left = text.len().saturating_mul(8).max(dense_floor).min(planned);
+    let mut dense_left = text.len().saturating_mul(8).max(dense_floor).min(share(planned, SHARE_DENSE));
     finish(&stem, at, layers, notes, &index, shapes.budget == 0, &paths, &mut dense_left)
 }
 

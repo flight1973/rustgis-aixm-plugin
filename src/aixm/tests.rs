@@ -407,7 +407,7 @@ fn an_arc_in_a_longitude_first_system_is_the_same_arc() {
 
 #[test]
 fn an_arc_through_three_points_passes_through_them() {
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let (a, m, b) = (Coord::new(10.0, 50.0), Coord::new(10.1, 50.07), Coord::new(10.2, 50.0));
     let arc = shapes.arc_through(a, m, b, false, &mut notes);
@@ -419,7 +419,7 @@ fn an_arc_through_three_points_passes_through_them() {
 
 #[test]
 fn arcs_past_the_point_allowance_are_drawn_coarser_and_said() {
-    let mut shapes = Shapes::default();
+    let mut shapes = Shapes { written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let n = shapes.pieces(50_000.0, 180.0, &mut notes);
     assert_eq!(n, 1);
@@ -1156,7 +1156,7 @@ fn a_ring_whose_borders_cant_be_joined_within_the_allowance_isnt_drawn_and_says_
     let doc = roxmltree::Document::parse(&doc).unwrap();
     let boundary = doc.root_element().first_element_child().unwrap();
     let line = |pts: &[(f64, f64)]| pts.iter().map(|&(x, y)| Coord::new(x, y)).collect::<Vec<_>>();
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     shapes.add_border("a", [], line(&[(9.0, 50.0), (9.5, 50.0), (10.0, 50.0)]));
     shapes.add_border("b", [], line(&[(10.0, 50.0), (10.0, 50.5), (10.0, 51.0)]));
     // With room to look along both borders where they meet: drawn.
@@ -1341,7 +1341,7 @@ fn a_circle_past_the_point_allowance_keeps_eight_points_and_says_so() {
         r#"<r {NS}><aixm:Curve gml:id="c" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:CircleByCenterPoint numArc="1"><gml:pos>50 10</gml:pos><gml:radius uom="km">10</gml:radius></gml:CircleByCenterPoint></gml:segments></aixm:Curve></r>"#
     );
     let doc = roxmltree::Document::parse(&doc).unwrap();
-    let mut shapes = Shapes::default();
+    let mut shapes = Shapes { written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let Some(Geometry::Line(l)) = shapes.shape(doc.root_element().first_element_child().unwrap(), &mut notes) else { panic!("not drawn") };
     assert_eq!(l[0].len(), 9);
@@ -1376,7 +1376,7 @@ fn an_effective_date_with_an_offset_past_a_day_is_refused() {
 
 #[test]
 fn a_rhumb_line_near_a_pole_ends_at_its_points() {
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let (a, b) = (Coord::new(0.0, 88.0), Coord::new(20.0, 88.0));
     let line = shapes.rhumb(a, b, &mut notes);
@@ -1386,7 +1386,7 @@ fn a_rhumb_line_near_a_pole_ends_at_its_points() {
 
 #[test]
 fn a_three_point_circle_past_the_allowance_keeps_eight_points_and_says_so() {
-    let mut shapes = Shapes::default();
+    let mut shapes = Shapes { written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let drawn = shapes.arcs_through(&[Coord::new(10.0, 50.0), Coord::new(10.1, 50.1), Coord::new(10.2, 50.0)], "Circle", &mut notes);
     assert_eq!(drawn.len(), 9);
@@ -1470,7 +1470,7 @@ fn an_empty_arc_that_is_the_whole_line_says_nothing_of_arcs() {
 
 #[test]
 fn a_circle_given_more_than_three_positions_or_in_a_line_is_said() {
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let c = [Coord::new(10.0, 50.0), Coord::new(10.1, 50.1), Coord::new(10.2, 50.0), Coord::new(10.1, 49.9)];
     shapes.arcs_through(&c, "Circle", &mut notes);
@@ -1485,7 +1485,7 @@ fn a_circle_given_more_than_three_positions_or_in_a_line_is_said() {
 
 #[test]
 fn a_small_circle_with_points_to_spare_keeps_what_it_needs() {
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let n = shapes.pieces(0.5, 360.0, &mut notes);
     assert_eq!(n, 4);
@@ -1520,7 +1520,7 @@ fn a_patch_left_out_for_its_hole_is_counted_beside_the_holes_reason() {
 
 #[test]
 fn a_chain_of_arcs_across_180_degrees_stays_whole() {
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let c = [
         Coord::new(179.90, 10.0),
@@ -2232,7 +2232,7 @@ fn a_border_not_in_the_file_spends_nothing_of_those_that_are() {
         r#"<r {NS}><gml:exterior><gml:Ring><gml:curveMember xlink:href="urn:uuid:v"/><gml:curveMember xlink:href="urn:uuid:no1"/><gml:curveMember xlink:href="urn:uuid:no2"/></gml:Ring></gml:exterior></r>"#
     );
     let doc = roxmltree::Document::parse(&doc).unwrap();
-    let mut shapes = Shapes { budget: 1000, scan_left: 1000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1000, scan_left: 1000, written_left: 1_000_000, ..Shapes::default() };
     shapes.add_border("v", [], vec![Coord::new(9.0, 50.0), Coord::new(10.0, 50.0)]);
     let mut notes = ShapeNotes::default();
     assert!(shapes.ring(doc.root_element().first_element_child().unwrap(), &mut notes).is_none());
@@ -2359,7 +2359,7 @@ fn a_ring_member_that_names_nothing_isnt_a_missing_border() {
             r#"<r {NS}><gml:exterior><gml:Ring><gml:curveMember><gml:Curve gml:id="k" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:CircleByCenterPoint numArc="1"><gml:pos>50 10</gml:pos><gml:radius uom="km">10</gml:radius></gml:CircleByCenterPoint></gml:segments></gml:Curve></gml:curveMember>{member}</gml:Ring></gml:exterior></r>"#
         );
         let doc = roxmltree::Document::parse(&doc).unwrap();
-        let mut shapes = Shapes { budget: 1000, ..Shapes::default() };
+        let mut shapes = Shapes { budget: 1000, written_left: 1_000_000, ..Shapes::default() };
         assert!(shapes.ring(doc.root_element().first_element_child().unwrap(), &mut ShapeNotes::default()).is_none());
         assert_eq!(shapes.budget, 1000);
     }
@@ -2700,7 +2700,7 @@ fn a_three_point_arc_is_a_circle_on_the_ellipsoid() {
     let center = Coord::new(10.0, 50.0);
     let r = 150.0 * 1852.0;
     let on = |bearing: f64| crate::geo::wgs84_direct(center, bearing, r).0;
-    let mut shapes = Shapes { budget: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let arc = shapes.arc_through(on(300.0), on(30.0), on(120.0), false, &mut notes);
     assert!(notes.arcs && !notes.straight_arcs);
@@ -2825,4 +2825,46 @@ fn kinds_with_nothing_to_draw_are_tables() {
     assert_eq!(value(channels, 0, "frequencyTransmission"), Value::Float(121.5));
     assert_eq!(value(channels, 0, "frequencyTransmission_uom"), Value::Text("MHZ".into()));
     assert!(said(&out).is_empty(), "{:?}", said(&out));
+}
+
+#[test]
+fn nested_patches_read_each_position_once() {
+    // Each patch holds the next inside its ring: read as patches at every depth, each ring's
+    // positions with all those below it, the positions read grow as the square of the depth.
+    let ring = "50 10 50 11 51 11 51 10 50 10";
+    let mut patch = String::new();
+    for _ in 0..50 {
+        patch = format!(
+            "<gml:PolygonPatch><gml:exterior><gml:LinearRing><gml:posList>{ring}</gml:posList>{patch}</gml:LinearRing></gml:exterior></gml:PolygonPatch>"
+        );
+    }
+    let body = format!(
+        r#"<aixm:extent><aixm:Surface srsName="urn:ogc:def:crs:EPSG::4326" gml:id="s"><gml:patches>{patch}</gml:patches></aixm:Surface></aixm:extent>"#
+    );
+    let bytes = message(&feature("WorkArea", "w", &[slice("WorkArea", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]));
+    let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap();
+    match &layer(&out, "t WorkArea").features[0].geometry {
+        Some(Geometry::Polygon(p)) => assert_eq!((p.len(), p[0].len(), p[0][0].len()), (1, 1, 5)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_file_of_more_coordinates_than_the_plugin_can_hold_is_refused_with_a_way_out() {
+    let n = 20_000;
+    let list: String = (0..n).map(|i| format!("50 {} ", 10.0 + f64::from(i) * 1e-5)).collect();
+    let body = format!(
+        r#"<aixm:name>DENSE</aixm:name><aixm:border><aixm:Curve gml:id="B1" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:LineStringSegment><gml:posList>{list}</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve></aixm:border>"#
+    );
+    let bytes = message(&feature("GeoBorder", "g", &[slice("GeoBorder", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]));
+    let planned = bytes.len() * HELD_PER_BYTE;
+    assert!(share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() < n as usize);
+    let e = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap_err().to_string();
+    assert!(e.contains("too many coordinates for the plugin's memory: read a smaller extract"), "{e}");
+    // With room, it is read whole.
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, usize::MAX).unwrap();
+    match &layer(&out, "t GeoBorder").features[0].geometry {
+        Some(Geometry::Line(l)) => assert_eq!(l[0].len(), n as usize),
+        other => panic!("{other:?}"),
+    }
 }
