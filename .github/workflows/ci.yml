@@ -86,9 +86,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download $RUSTGIS_VERSION --repo opengeos/RustGIS --pattern 'RustGIS-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP"
-          tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
-          echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
+          set -euo pipefail
+          # The release RUSTGIS_VERSION names, or the latest when it is empty.
+          version=()
+          if [ -n "$RUSTGIS_VERSION" ]; then version+=("$RUSTGIS_VERSION"); fi
+          mkdir -p "$RUNNER_TEMP/rustgis"
+          gh release download "${version[@]}" --repo opengeos/RustGIS --pattern 'RustGIS-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP/rustgis"
+          tarball="$(find "$RUNNER_TEMP/rustgis" -maxdepth 1 -name 'RustGIS-*-linux-x86_64.tar.gz' -type f -print -quit)"
+          test -n "$tarball"
+          tar xzf "$tarball" -C "$RUNNER_TEMP/rustgis"
+          cli="$(find "$RUNNER_TEMP/rustgis" -mindepth 2 -maxdepth 2 -path '*/RustGIS-*-linux-x86_64/rustgis-cli' -type f -print -quit)"
+          test -n "$cli"
+          echo "RUSTGIS_CLI=$cli" >> "$GITHUB_ENV"
       - name: Run the plugin in RustGIS
         run: python plugins/aixm-web/scripts/smoke.py --cli "$RUSTGIS_CLI" --strict
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -181,9 +190,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download $RUSTGIS_VERSION --repo opengeos/RustGIS --pattern 'RustGIS-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP"
-          tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
-          echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
+          set -euo pipefail
+          # The release RUSTGIS_VERSION names, or the latest when it is empty.
+          version=()
+          if [ -n "$RUSTGIS_VERSION" ]; then version+=("$RUSTGIS_VERSION"); fi
+          mkdir -p "$RUNNER_TEMP/rustgis"
+          gh release download "${version[@]}" --repo opengeos/RustGIS --pattern 'RustGIS-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP/rustgis"
+          tarball="$(find "$RUNNER_TEMP/rustgis" -maxdepth 1 -name 'RustGIS-*-linux-x86_64.tar.gz' -type f -print -quit)"
+          test -n "$tarball"
+          tar xzf "$tarball" -C "$RUNNER_TEMP/rustgis"
+          cli="$(find "$RUNNER_TEMP/rustgis" -mindepth 2 -maxdepth 2 -path '*/RustGIS-*-linux-x86_64/rustgis-cli' -type f -print -quit)"
+          test -n "$cli"
+          echo "RUSTGIS_CLI=$cli" >> "$GITHUB_ENV"
       - name: Run the plugin in RustGIS
         run: python plugins/aixm-desktop/scripts/smoke.py --cli "$RUSTGIS_CLI" --strict
       - name: Install the Linux package and run it as installed
