@@ -411,9 +411,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-serde_core 1.0.229
+serde 1.0.229 and serde_core 1.0.229
 License: MIT OR Apache-2.0, used under MIT
 Source: https://github.com/serde-rs/serde
+(serde, the facade crate, is in Cargo.lock as serde_json's; both are released from the same
+source under this notice)
 Authors: Erick Tryzelaar, David Tolnay
 
 Permission is hereby granted, free of charge, to any
