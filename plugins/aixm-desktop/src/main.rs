@@ -67,7 +67,18 @@ fn read_aixm<R: BufRead, W: Write>(request: &Value, host: &mut Connection<R, W>,
     host.progress("Loading the file")?;
     let bytes = read_file(path, limits)?;
     host.progress("Reading the AIXM message")?;
-    let read = aixm::read_limited(path, &bytes, &opts, limits).map_err(|e| e.to_string())?;
+    // The read says what it is doing as it goes; the first progress line that can't be written
+    // ends the run once the read returns.
+    let mut unsent = None;
+    let read = aixm::read_reporting(path, &bytes, &opts, limits, &mut |step| {
+        if unsent.is_none() {
+            unsent = host.progress(step).err();
+        }
+    });
+    if let Some(e) = unsent {
+        return Err(e);
+    }
+    let read = read.map_err(|e| e.to_string())?;
     // The layers hold their own values: the file's bytes aren't needed for the result.
     drop(bytes);
     host.progress("Writing the layers")?;

@@ -36,16 +36,14 @@ fn as_the_web_plugin_reads(file: &str, at: &str) -> Value {
 fn the_samples_give_what_the_web_plugin_gives_after_progress() {
     for (file, at) in [("donlon-aixm.xml", "2026-01-15"), ("dfs-airspace-aixm.xml", "2026-11-23")] {
         let lines = invoke(&read_aixm(file, at));
-        assert_eq!(
-            lines[..3],
-            [
-                json!({"progress": "Loading the file"}),
-                json!({"progress": "Reading the AIXM message"}),
-                json!({"progress": "Writing the layers"})
-            ]
-        );
-        assert_eq!(lines.len(), 4, "{file}");
-        let ok = &lines[3]["ok"];
+        let (ok, progress) = lines.split_last().unwrap();
+        let progress: Vec<&str> = progress.iter().map(|l| l["progress"].as_str().unwrap()).collect();
+        // Progress through the read too, between reading the message and writing the layers.
+        assert_eq!(progress[..2], ["Loading the file", "Reading the AIXM message"], "{file}");
+        assert!(progress[2].starts_with("Found ") && progress[2].ends_with(" members: reading their time slices"), "{progress:?}");
+        assert!(progress[3].starts_with("Reading ") && progress[3].ends_with(" features at the date"), "{progress:?}");
+        assert_eq!(progress[progress.len() - 2..], ["Making the layers' columns", "Writing the layers"], "{file}");
+        let ok = &ok["ok"];
         assert_eq!(ok, &as_the_web_plugin_reads(file, at), "{file}");
         assert!(!ok["layers"].as_array().unwrap().is_empty(), "{file}");
     }

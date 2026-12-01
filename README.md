@@ -89,8 +89,8 @@ A clean file gives none. For example:
   in force on that date) or `… takes about 177 MiB beside the file, more than the plugin can set
   aside` (the file is too large for AIXM (Web); use AIXM (Desktop)).
 
-While AIXM (Desktop) runs, the Tools pane shows what it is doing (loading the file, reading,
-writing the layers), and **Cancel** stops it. AIXM (Web) can't report progress, and Cancel lets
+While AIXM (Desktop) runs, the Tools pane shows what it is doing (loading the file, reading the
+features at the date with a count every 100,000, writing the layers), and **Cancel** stops it. AIXM (Web) can't report progress, and Cancel lets
 it finish and drops its result.
 
 ### On the command line

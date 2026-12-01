@@ -3164,3 +3164,28 @@ fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
     // And a plan too small for the least still bounds it.
     assert_eq!(added_points(64 << 20, 16 << 10), (16 << 10) / 16 * 2 / 16);
 }
+
+#[test]
+fn a_read_says_what_it_is_doing_as_it_goes_and_reads_the_same() {
+    let opts = at("2026-01-15");
+    let mut said_so: Vec<String> = Vec::new();
+    let out = read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |s| said_so.push(s.to_string())).unwrap();
+    // The same layers as a read that says nothing.
+    let quiet = read("donlon-aixm.xml", DONLON, &opts).unwrap();
+    assert_eq!(
+        out.iter().map(|(d, _)| (&d.name, d.features.len())).collect::<Vec<_>>(),
+        quiet.iter().map(|(d, _)| (&d.name, d.features.len())).collect::<Vec<_>>()
+    );
+    assert!(said_so.first().is_some_and(|s| s.starts_with("Found ") && s.ends_with(" members: reading their time slices")), "{said_so:?}");
+    let n = said_so.iter().find_map(|s| s.strip_prefix("Reading ")?.strip_suffix(" features at the date")?.parse::<usize>().ok()).unwrap();
+    // Every PROGRESS_EVERY features read, a count of them.
+    let counts: Vec<&String> = said_so.iter().filter(|s| s.starts_with("Read ")).collect();
+    assert_eq!(counts.len(), (n - 1) / PROGRESS_EVERY, "{said_so:?}");
+    assert_eq!(counts.first().map(|s| s.as_str()), Some(format!("Read {PROGRESS_EVERY} of {n} features at the date").as_str()));
+    assert_eq!(said_so.last().map(String::as_str), Some("Making the layers' columns"));
+    // A file refused before it is read says nothing.
+    let mut nothing = Vec::new();
+    let small = Limits { max_file_bytes: 10, ..Limits::WEB };
+    assert!(read_reporting("donlon-aixm.xml", DONLON, &opts, &small, &mut |s| nothing.push(s.to_string())).is_err());
+    assert!(nothing.is_empty());
+}
