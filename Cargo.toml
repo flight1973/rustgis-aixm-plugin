@@ -1,10 +1,11 @@
 [package]
-# The crate's name doesn't matter to RustGIS (the plugin's id is in plugin.json), but
-# scripts/setup.py sets it to the plugin's id.
+# The crate's name doesn't matter to RustGIS (the plugin's id is in plugin.json).
 name = "aixm"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
+description = "A RustGIS plugin that reads AIXM 5.1, 5.1.1 and 5.2 messages"
+repository = "https://github.com/flight1973/rustgis-aixm-plugin"
 publish = false
 
 # A plugin is a WebAssembly module: build it with
@@ -15,10 +16,27 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rustgis-plugin = { git = "https://github.com/opengeos/rustgis-plugins" }
+# The geodesic problems on the WGS 84 ellipsoid (Karney's algorithms), as RustGIS solves them.
+geographiclib-rs = { version = "0.2", default-features = false }
+# Finding a message's members without a tree, then each member parsed on its own.
+quick-xml = "0.42"
+roxmltree = "0.21"
 
-# Small, fast plugin modules. A panic aborts: RustGIS reports it as the plugin failing.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Fast plugin modules: RustGIS gives a tool a budget of instructions (fuel), so speed counts more
+# than size. A panic aborts: RustGIS reports it as the plugin failing.
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

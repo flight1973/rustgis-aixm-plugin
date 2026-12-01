@@ -2,52 +2,37 @@
   "id": "aixm",
   "name": "AIXM",
   "version": "0.1.0",
-  "description": "Geoprocessing tools: a point at the centre of each feature, and a selection of the features whose value is above a threshold.",
+  "description": "Reads AIXM 5.1, 5.1.1 and 5.2 messages (airports, navaids, points, routes, airspace, obstacles) and the FAA's AIXM 5.1 NASR files: a layer per feature kind, each feature as it is on the date you give.",
   "author": "Cory Douglas Martin",
   "homepage": "https://github.com/flight1973/rustgis-aixm-plugin",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "entry": "plugin.wasm",
   "abi": 1,
   "minRustgisVersion": "0.3.0",
-  "permissions": [],
+  "permissions": ["files"],
   "tools": [
     {
-      "id": "centroids",
-      "name": "Vertex Centroids",
-      "summary": "Adds a point at the mean of each feature's vertices, keeping its attributes.",
+      "id": "read-aixm",
+      "name": "Read AIXM",
+      "summary": "Adds the features of an AIXM message as they are on an effective date: a layer per feature kind, with every value they hold.",
       "toolbox": "AIXM",
       "params": [
-        { "name": "input", "label": "Input features", "kind": "vectorLayer", "required": true },
-        { "name": "suffix", "label": "Output name suffix", "kind": "text", "default": "centroids" }
-      ]
-    },
-    {
-      "id": "select-by-value",
-      "name": "Select By Value",
-      "summary": "Selects the features whose numeric field compares with a value.",
-      "toolbox": "AIXM",
-      "params": [
-        { "name": "input", "label": "Input features", "kind": "vectorLayer", "required": true },
-        { "name": "field", "label": "Field", "kind": "numericField", "required": true },
-        { "name": "op", "label": "Comparison", "kind": "choice", "choices": ["greater than", "less than", "equal to"], "default": "greater than" },
-        { "name": "value", "label": "Value", "kind": "number", "default": 0 }
+        {
+          "name": "file",
+          "label": "AIXM message",
+          "kind": "file",
+          "required": true,
+          "extensions": ["xml", "aixm"],
+          "help": "An AIXMBasicMessage (AIXM 5.1, 5.1.1 or 5.2) or an FAA NASR subscriber file of AIXM 5.1, at most 64 MB."
+        },
+        {
+          "name": "at",
+          "label": "Effective date",
+          "kind": "text",
+          "required": true,
+          "help": "The date the features are read at, UTC unless it says its zone: 2026-01-15, or 2026-01-15T12:00Z."
+        }
       ]
     }
-  ],
-  "i18n": {
-    "de": {
-      "Vertex Centroids": "Stützpunkt-Schwerpunkte",
-      "Select By Value": "Nach Wert auswählen",
-      "Input features": "Eingabe-Features",
-      "Output name suffix": "Suffix des Ausgabenamens",
-      "Field": "Feld",
-      "Comparison": "Vergleich",
-      "greater than": "größer als",
-      "less than": "kleiner als",
-      "equal to": "gleich",
-      "Value": "Wert",
-      "{n} centroids": "{n} Schwerpunkte",
-      "{n} of {total} features selected": "{n} von {total} Features ausgewählt"
-    }
-  }
+  ]
 }
