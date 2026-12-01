@@ -23,10 +23,17 @@ pub const MAX_ROWS: usize = 5_000_000;
 /// memory.
 pub const MAX_REPLY_BYTES: usize = 60 << 20;
 
-/// What a written position takes, at most: `[-179.12345678901234,-89.12345678901234],`.
-const POSITION_BYTES: usize = 44;
-/// What a row takes besides its positions and values (`{"type":"Feature",…}`).
-const ROW_BYTES: usize = 64;
+/// What a written position takes, at most: two numbers of up to 24 characters each (as
+/// `-1.2345678901234567e-300` is written), the brackets and the commas.
+const POSITION_BYTES: usize = 2 * 24 + 4;
+/// What each part of a shape (a line, a ring, a polygon) adds: its brackets and comma.
+const PART_BYTES: usize = 4;
+/// What a row takes besides its positions and values
+/// (`{"geometry":{"coordinates":,"type":"MultiLineString"},"properties":{},"type":"Feature"},`, 88).
+const ROW_BYTES: usize = 96;
+/// What a FeatureCollection takes besides its rows (`{"features":[],"type":"FeatureCollection"}`).
+#[cfg(test)]
+const COLLECTION_BYTES: usize = 42;
 
 /// The tool's result: the layers and tables of `read`, within [`MAX_REPLY_BYTES`] written.
 pub fn tool_output(read: Vec<(Dataset, ReadReport)>) -> Json {
@@ -36,18 +43,23 @@ pub fn tool_output(read: Vec<(Dataset, ReadReport)>) -> Json {
 /// [`tool_output`], the GeoJSON kept within `budget` bytes written.
 pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -> Json {
     let (mut layers, mut tables) = (Vec::new(), Vec::new());
-    let mut messages: Vec<String> = Vec::new();
+    // Each message, and whether it says rows were left out: those are never dropped to keep within
+    // what RustGIS takes.
+    let mut messages: Vec<(String, bool)> = Vec::new();
     for (ds, report) in read {
-        messages.extend(report.messages.iter().map(|m| m.text.clone()));
+        messages.extend(report.messages.iter().map(|m| (m.text.clone(), false)));
         let name = ds.name.clone();
         let table = ds.geometry_type == GeometryType::None;
         let (collection, left_out) = collection(ds, &mut budget);
         if left_out > 0 {
             let rows = if left_out == 1 { "1 row is" } else { "rows are" };
             let n = if left_out == 1 { String::new() } else { format!("{left_out} ") };
-            messages.push(format!(
-                "{name}: {n}{rows} left out: the result would pass the {} MB a plugin's result may come to (read a smaller extract of the message)",
-                MAX_REPLY_BYTES >> 20
+            messages.push((
+                format!(
+                    "{name}: {n}{rows} left out: the result would pass the {} MB a plugin's result may come to (read a smaller extract of the message)",
+                    MAX_REPLY_BYTES >> 20
+                ),
+                true,
             ));
         }
         let mut entry = Map::new();
@@ -55,11 +67,28 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
         entry.insert("geojson".into(), collection);
         if table { tables.push(Json::Object(entry)) } else { layers.push(Json::Object(entry)) }
     }
-    if messages.len() > MAX_MESSAGES {
-        let more = messages.len() - (MAX_MESSAGES - 1);
-        messages.truncate(MAX_MESSAGES - 1);
-        messages.push(format!("{more} more messages aren't shown: RustGIS takes at most {MAX_MESSAGES} from a tool"));
-    }
+    let mut messages = if messages.len() > MAX_MESSAGES {
+        // The last of the others go first, so the rows left out are always said.
+        let kept = MAX_MESSAGES - 1;
+        let mut others = kept.saturating_sub(messages.iter().filter(|(_, loss)| *loss).count());
+        let more = messages.len() - kept;
+        let mut out: Vec<String> = messages
+            .into_iter()
+            .filter(|(_, loss)| {
+                *loss || {
+                    let keep = others > 0;
+                    others = others.saturating_sub(1);
+                    keep
+                }
+            })
+            .map(|(m, _)| m)
+            .collect();
+        out.push(format!("{more} more messages aren't shown: RustGIS takes at most {MAX_MESSAGES} from a tool"));
+        out
+    } else {
+        messages.into_iter().map(|(m, _)| m).collect()
+    };
+    messages.truncate(MAX_MESSAGES);
     // As the SDK's `ToolOutput` writes it.
     let mut out = Map::new();
     out.insert("layers".into(), Json::Array(layers));
@@ -77,7 +106,7 @@ fn collection(ds: Dataset, budget: &mut usize) -> (Json, usize) {
     let mut left_out = 0;
     for (i, f) in ds.features.into_iter().enumerate() {
         let cost = ROW_BYTES
-            + f.geometry.as_ref().map_or(0, Geometry::positions) * POSITION_BYTES
+            + f.geometry.as_ref().map_or(0, |g| g.positions() * POSITION_BYTES + parts(g) * PART_BYTES)
             + ds.fields.iter().zip(&f.attrs).map(|(field, v)| value_bytes(&field.name, v, i == 0)).sum::<usize>();
         if i >= MAX_ROWS || cost > *budget {
             left_out = total - i;
@@ -131,6 +160,15 @@ fn value_bytes(name: &str, v: &Value, first: bool) -> usize {
         Value::Text(t) => text(t) + 2,
     };
     text(name) + 4 + value
+}
+
+/// How many lines, rings and polygons a shape is written with.
+fn parts(g: &Geometry) -> usize {
+    match g {
+        Geometry::Point(_) | Geometry::MultiPoint(_) => 1,
+        Geometry::Line(parts) => parts.len() + 1,
+        Geometry::Polygon(polys) => polys.iter().map(|p| p.len() + 1).sum::<usize>() + 1,
+    }
 }
 
 fn position(c: &Coord) -> Json {
@@ -228,6 +266,33 @@ mod tests {
         let said = out["messages"].as_array().cloned().unwrap_or_default();
         assert_eq!(said.len(), MAX_MESSAGES);
         assert_eq!(said[MAX_MESSAGES - 1], "51 more messages aren't shown: RustGIS takes at most 200 from a tool");
+    }
+
+    #[test]
+    fn rows_left_out_are_said_however_many_other_messages_there_are() {
+        let mut report = ReadReport::default();
+        for i in 0..250 {
+            report.messages.push(format!("notice {i}"));
+        }
+        let out = tool_output_within(vec![(dataset("t DesignatedPoint", 100), report)], 2000);
+        let said: Vec<String> =
+            out["messages"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|m| m.as_str().map(str::to_string)).collect();
+        assert_eq!(said.len(), MAX_MESSAGES);
+        assert!(said.iter().any(|m| m.starts_with("t DesignatedPoint: ") && m.contains("left out")), "{:?}", &said[190..]);
+        assert_eq!(said[MAX_MESSAGES - 1], "52 more messages aren't shown: RustGIS takes at most 200 from a tool");
+        assert_eq!(said[0], "notice 0");
+    }
+
+    #[test]
+    fn the_size_counted_for_a_shape_is_at_least_what_is_written() {
+        let worst = Coord::new(-1.234_567_890_123_456_7e-300, -2.234_567_890_123_456_7e-300);
+        let mut ds = Dataset::new("t", GeometryType::Polygon, vec![]);
+        let ring = vec![worst; 5];
+        ds.push_next(Some(Geometry::Polygon(vec![vec![ring.clone(), ring.clone()], vec![ring]])), vec![]);
+        let mut budget = usize::MAX;
+        let (fc, _) = collection(ds, &mut budget);
+        let written = fc.to_string().len() - COLLECTION_BYTES;
+        assert!(usize::MAX - budget >= written, "{} < {written}", usize::MAX - budget);
     }
 
     #[test]
