@@ -1,10 +1,18 @@
 name: CI
 
+# Builds, tests, packages and runs both plugins: AIXM (Web), the WebAssembly plugin, and AIXM
+# (Desktop), the process plugin, whose program is built on Linux, macOS (universal) and Windows.
+# The Release workflow calls this one with the tag, and publishes what it packaged.
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,13 +23,14 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The RustGIS release the plugin is run in: the latest, unless the RUSTGIS_VERSION repository
-  # variable names one (v0.3.0).
+  # The RustGIS release the plugins are run in: the latest, unless the RUSTGIS_VERSION repository
+  # variable names one (v0.7.0, the first AIXM (Desktop) runs in).
   RUSTGIS_VERSION: ${{ vars.RUSTGIS_VERSION }}
+  RELEASE_TAG: ${{ inputs.release-tag }}
 
 jobs:
-  build:
-    name: Build, check and run
+  web:
+    name: AIXM (Web)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -31,7 +40,9 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
+      # No build cache for a release: it is built from its own sources only, not from what other runs left.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: inputs.release-tag == ''
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -44,7 +55,11 @@ jobs:
       - name: Unit tests
         run: cargo test --locked --workspace
       - name: Build, check and package
-        run: python plugins/aixm-web/scripts/package.py
+        shell: bash
+        run: |
+          args=()
+          if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
+          python plugins/aixm-web/scripts/package.py "${args[@]}"
       - name: Download rustgis-cli
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,8 +68,112 @@ jobs:
           tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
           echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
       - name: Run the plugin in RustGIS
-        run: python plugins/aixm-web/scripts/smoke.py --cli "$RUSTGIS_CLI"
+        run: python plugins/aixm-web/scripts/smoke.py --cli "$RUSTGIS_CLI" --strict
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: plugin
-          path: dist/
+          name: web
+          path: |
+            dist/aixm-web-*.rgplugin
+            dist/aixm-web.json
+          if-no-files-found: error
+
+  desktop-build:
+    name: AIXM (Desktop) on ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-22.04
+            executable: plugin
+          - platform: macos
+            runner: macos-latest
+            executable: plugin
+          - platform: windows
+            runner: windows-latest
+            executable: plugin.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: inputs.release-tag == ''
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Clippy
+        run: cargo clippy --locked -p aixm-reader -p aixm-desktop --all-targets -- -D warnings
+      - name: Reader, protocol and executable tests
+        run: cargo test --locked -p aixm-reader -p aixm-desktop
+      - name: Packaging tests
+        run: python -m unittest discover -s plugins/aixm-desktop/tests -p "test_*.py"
+      - name: Build native executable
+        run: cargo build --release --locked -p aixm-desktop
+      - name: Stage executable
+        shell: bash
+        run: |
+          mkdir -p stage
+          cp "target/release/${{ matrix.executable }}" stage/
+      - name: Build universal macOS executable
+        if: matrix.platform == 'macos'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked -p aixm-desktop --target aarch64-apple-darwin
+          cargo build --release --locked -p aixm-desktop --target x86_64-apple-darwin
+          lipo -create target/aarch64-apple-darwin/release/plugin target/x86_64-apple-darwin/release/plugin -output stage/plugin
+          lipo stage/plugin -verify_arch arm64 x86_64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.platform }}
+          path: stage/${{ matrix.executable }}
+          if-no-files-found: error
+
+  desktop-package:
+    name: Package AIXM (Desktop) and run it in RustGIS
+    needs: desktop-build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          pattern: "{linux,macos,windows}"
+      - name: Package each platform
+        shell: bash
+        run: |
+          args=(--binaries artifacts)
+          if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
+          python plugins/aixm-desktop/scripts/package.py "${args[@]}"
+      - name: Download rustgis-cli
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $RUSTGIS_VERSION --repo opengeos/RustGIS --pattern 'RustGIS-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP"
+          tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
+      - name: Run the plugin in RustGIS
+        run: python plugins/aixm-desktop/scripts/smoke.py --cli "$RUSTGIS_CLI" --strict
+      - name: Install the Linux package and run it as installed
+        run: |
+          export RUSTGIS_PLUGINS_DIR="$RUNNER_TEMP/plugins"
+          "$RUSTGIS_CLI" plugins install dist/aixm-desktop-*-linux.rgplugin
+          "$RUSTGIS_CLI" run --sample --cmd "gp.run={\"tool\":\"plugin:aixm-desktop/read-aixm\",\"params\":{\"file\":\"$PWD/crates/aixm-reader/tests/data/donlon-aixm.xml\",\"at\":\"2026-01-15\"}}" > "$RUNNER_TEMP/out.json"
+          jq -e '(.layers | length) > 0' "$RUNNER_TEMP/out.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop
+          path: |
+            dist/aixm-desktop-*.rgplugin
+            dist/aixm-desktop.json
+          if-no-files-found: error

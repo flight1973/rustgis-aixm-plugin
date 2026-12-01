@@ -1,0 +1,2 @@
+# The test messages are read byte for byte (offsets, positions): never convert their line endings.
+crates/aixm-reader/tests/data/** -text

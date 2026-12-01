@@ -1,8 +1,9 @@
 name: Release
 
-# Push a tag that matches plugin.json's version to publish the plugin:
+# Push a tag that matches both plugins' version (plugin.json and Cargo.toml) to publish them:
 #   git tag v0.1.0 && git push origin v0.1.0
-# The release carries the .rgplugin package and the registry entry to submit.
+# The CI workflow builds, tests, packages and runs both with the tag; this one then publishes the
+# packages it tested and the two registry entries to submit (aixm-web.json, aixm-desktop.json).
 on:
   push:
     tags: ["v*"]
@@ -11,40 +12,11 @@ on:
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTGIS_VERSION: ${{ vars.RUSTGIS_VERSION }}
-
 jobs:
   build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: wasm32-unknown-unknown
-      # No build cache: a release is built from its own sources only, not from what other runs left.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.12"
-      - name: Build, check and package
-        run: python plugins/aixm-web/scripts/package.py --tag "$GITHUB_REF_NAME"
-      - name: Download rustgis-cli
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download $RUSTGIS_VERSION --repo opengeos/RustGIS --pattern 'RustGIS-*-linux-x86_64.tar.gz' --dir "$RUNNER_TEMP"
-          tar xzf "$RUNNER_TEMP"/RustGIS-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
-          echo "RUSTGIS_CLI=$(ls "$RUNNER_TEMP"/RustGIS-*-linux-x86_64/rustgis-cli)" >> "$GITHUB_ENV"
-      - name: Run the plugin in RustGIS
-        run: python plugins/aixm-web/scripts/smoke.py --cli "$RUSTGIS_CLI"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release
-          path: dist/
-          if-no-files-found: error
+    uses: ./.github/workflows/ci.yml
+    with:
+      release-tag: ${{ github.ref_name }}
 
   publish:
     needs: build
@@ -54,26 +26,38 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release
+          pattern: "{web,desktop}"
+          merge-multiple: true
           path: dist/
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          # The plugin folder package.py wrote holds the manifest: no checkout needed here.
-          id=$(jq -r .id dist/aixm-web/plugin.json)
-          version="${GITHUB_REF_NAME#v}"
-          package="dist/$id-$version.rgplugin"
-          sha=$(sha256sum "$package" | cut -d' ' -f1)
+          # What CI packaged holds everything needed: no checkout here.
+          version="${RELEASE_TAG#v}"
+          web="dist/aixm-web-$version.rgplugin"
+          desktop=(dist/aixm-desktop-"$version"-linux.rgplugin dist/aixm-desktop-"$version"-macos.rgplugin dist/aixm-desktop-"$version"-windows.rgplugin)
+          for f in "$web" "${desktop[@]}" dist/aixm-web.json dist/aixm-desktop.json; do test -f "$f" || { echo "missing $f"; exit 1; }; done
           {
-            echo "Install it in RustGIS from **Plugins › Plugin Manager › Settings › Install From File…**, or with \`rustgis-cli plugins install $id-$version.rgplugin\`."
+            echo "Two plugins, one reader. Install one in RustGIS from **Plugins › Plugin Manager › Settings › Install From File…**, or on the command line with \`rustgis-cli plugins install <file>\`:"
             echo
-            echo "SHA-256: \`$sha\`"
+            echo "- **AIXM (Web)**, sandboxed, for the desktop app, the command line and the web app, files up to about 10 MB: \`aixm-web-$version.rgplugin\`"
+            echo "- **AIXM (Desktop)**, a native program (not sandboxed) for the desktop app and the command line, files up to 512 MB: the package for your computer, \`aixm-desktop-$version-<linux|macos|windows>.rgplugin\`"
             echo
-            echo "To list this version in the [RustGIS plugin registry](https://plugins.rustgis.app), add \`registry/$id.json\` to [opengeos/rustgis-plugins](https://github.com/opengeos/rustgis-plugins) (see the README):"
+            echo "| File | SHA-256 |"
+            echo "|---|---|"
+            for f in "$web" "${desktop[@]}"; do echo "| \`$(basename "$f")\` | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"; done
             echo
-            echo '```json'
-            cat "dist/$id.json"
-            echo '```'
+            echo "To list this version in the [RustGIS plugin registry](https://plugins.rustgis.app), add each entry as \`registry/<id>.json\` to [opengeos/rustgis-plugins](https://github.com/opengeos/rustgis-plugins):"
+            for id in aixm-web aixm-desktop; do
+              echo
+              echo "\`registry/$id.json\`:"
+              echo
+              echo '```json'
+              cat "dist/$id.json"
+              echo '```'
+            done
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" "$package" "dist/$id.json" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --repo "$GITHUB_REPOSITORY"
+          gh release create "$RELEASE_TAG" "$web" "${desktop[@]}" dist/aixm-web.json dist/aixm-desktop.json --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
