@@ -117,9 +117,9 @@ impl Options {
     /// Reads `"at"` as a date or date and time (`2026-01-15`, `2026-01-15T12:00Z`): UTC unless it
     /// says its zone.
     pub fn at_text(text: &str) -> std::result::Result<Self, String> {
-        crate::time::parse_text(text)
-            .map(|t| Options { at: Some(t) })
-            .ok_or_else(|| format!("'{text}' isn't a date (an AIXM effective date is written like 2026-01-15 or 2026-01-15T12:00Z)"))
+        crate::time::parse_text(text).map(|t| Options { at: Some(t) }).ok_or_else(|| {
+            format!("'{}' isn't a date (an AIXM effective date is written like 2026-01-15 or 2026-01-15T12:00Z)", quoted(text))
+        })
     }
 }
 
@@ -149,6 +149,28 @@ fn namespace_of(e: &BytesStart) -> Option<String> {
         None => "xmlns".to_string(),
     };
     e.attributes().flatten().find(|a| a.key.into_inner() == want).map(|a| a.value.trim().to_string())
+}
+
+/// Longest file text quoted in a message, in characters.
+const MAX_QUOTED: usize = 80;
+/// Longest layer or field name made from the file's names, in characters.
+const MAX_NAME: usize = 200;
+
+/// File text as a message or a name may show it: control characters and those that reorder text
+/// around them (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) replaced by U+FFFD, and cut at
+/// `max` characters with "…", so a file can neither disguise a message nor make it unbounded.
+fn clean(text: &str, max: usize) -> String {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let mut out: String = text.chars().take(max).map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect();
+    if text.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// File text quoted in a message ([`clean`], at most [`MAX_QUOTED`] characters).
+fn quoted(text: &str) -> String {
+    clean(text, MAX_QUOTED)
 }
 
 /// A date as notices write it.
@@ -1802,9 +1824,10 @@ struct Names(Vec<String>, bool);
 
 impl Names {
     fn add(&mut self, p: &str) {
-        if !self.0.iter().any(|n| n == p) {
+        let p = quoted(p);
+        if !self.0.contains(&p) {
             if self.0.len() < 3 {
-                self.0.push(p.to_string());
+                self.0.push(p);
             } else {
                 self.1 = true;
             }
@@ -1894,6 +1917,10 @@ impl Layer {
     /// A column's number, made when there is room for another; `None` (counted) past
     /// [`MAX_COLUMNS`].
     fn column(&mut self, name: &str, value: bool) -> Option<usize> {
+        // A name made from the file's names is kept to a length a field can have.
+        let long = name.chars().nth(MAX_NAME).is_some();
+        let cut = if long { clean(name, MAX_NAME) } else { String::new() };
+        let name = if long { cut.as_str() } else { name };
         if let Some(&i) = self.named.get(name) {
             return Some(i);
         }
@@ -2590,6 +2617,10 @@ const HELD_PER_BYTE: usize = 2;
 /// [`read`], its tables of at most eight times the file's size, or `dense_floor` bytes when that is
 /// more.
 fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize, planned: usize) -> Result<Vec<(Dataset, ReadReport)>> {
+    // The file's own name, without the folders a path gives (either kind of slash), as messages and
+    // layer names may show it.
+    let shown = clean(file_name.rsplit(['/', '\\']).next().unwrap_or(file_name), MAX_NAME);
+    let file_name = shown.as_str();
     if bytes.len() > MAX_FILE_BYTES {
         return Err(DataError::Format(format!(
             "{file_name} is larger than the {} MB a plugin is handed: read a smaller extract of it",
@@ -3582,7 +3613,7 @@ fn finish(
             *n,
             "geometry",
             "geometries",
-            &format!("in a coordinate system the plugin doesn't read as longitude/latitude ('{s}', or another) not read"),
+            &format!("in a coordinate system the plugin doesn't read as longitude/latitude ('{}', or another) not read", quoted(s)),
         );
     }
     if let Some((s, n)) = &notes.as_wgs84 {
@@ -3591,7 +3622,7 @@ fn finish(
             *n,
             "geometry",
             "geometries",
-            &format!("in a geographic system other than WGS 84 ('{s}', or another) read as WGS 84 longitude/latitude"),
+            &format!("in a geographic system other than WGS 84 ('{}', or another) read as WGS 84 longitude/latitude", quoted(s)),
         );
     }
     if let Some((s, n)) = &notes.assumed_order {
@@ -3601,7 +3632,8 @@ fn finish(
             "geometry",
             "geometries",
             &format!(
-                "named by a system that states no axis order ('{s}', or another) read latitude first, as the AIXM profile's urn:ogc:def:crs:EPSG::4326 is: the order is assumed"
+                "named by a system that states no axis order ('{}', or another) read latitude first, as the AIXM profile's urn:ogc:def:crs:EPSG::4326 is: the order is assumed",
+                quoted(s)
             ),
         );
     }
@@ -3626,6 +3658,7 @@ fn finish(
         } else {
             format!("{stem} {} {}", layer.kind, layer.label)
         };
+        let title = clean(&title, MAX_NAME);
         // Nested values as columns, named by their paths across the whole layer; each path's
         // column worked out once.
         let mut layer = layer;

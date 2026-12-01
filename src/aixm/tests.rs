@@ -2868,3 +2868,39 @@ fn a_file_of_more_coordinates_than_the_plugin_can_hold_is_refused_with_a_way_out
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn file_text_in_messages_is_shown_safely_and_cut() {
+    assert_eq!(clean("a\u{202e}b\u{2066}c\nd\u{200f}", 80), "a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}");
+    let long = "x".repeat(100);
+    assert_eq!(quoted(&long), format!("{}…", "x".repeat(80)));
+    assert_eq!(quoted("short"), "short");
+    // A system name that hides text and runs on is cut and shown plainly.
+    let srs = format!("urn:ogc:def:crs:EPSG::32633\u{202e}{}", "y".repeat(500));
+    let bytes = String::from_utf8(message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])))
+        .unwrap()
+        .replace("urn:ogc:def:crs:EPSG::4326", &srs);
+    let out = read("t.xml", bytes.as_bytes(), &at("2026-01-15")).unwrap();
+    let m = said(&out).into_iter().find(|m| m.contains("doesn't read as longitude/latitude")).unwrap();
+    assert!(!m.contains('\u{202e}') && m.contains('\u{fffd}') && m.contains("…") && m.len() < 300, "{m}");
+    // An airspace operation written by the file, too.
+    let op = format!("SUBTR\u{202e}{}", "Z".repeat(200));
+    let out = read("t.xml", &one_volume(&format!(r#"<aixm:geometryComponent><aixm:AirspaceGeometryComponent gml:id="c"><aixm:operation>{op}</aixm:operation>VOLUME</aixm:AirspaceGeometryComponent></aixm:geometryComponent>"#)), &at("2026-01-15")).unwrap();
+    let m = said(&out).into_iter().find(|m| m.contains("kept without a shape")).unwrap();
+    assert!(!m.contains('\u{202e}') && m.contains("…") && m.len() < 400, "{m}");
+}
+
+#[test]
+fn names_from_the_file_are_kept_to_a_length_and_paths_are_left_off() {
+    let tag = format!("p{}", "q".repeat(300));
+    let body = format!("{}<aixm:{tag}>1</aixm:{tag}>", named_point("P"));
+    let bytes = message(&point("a", &[slice("DesignatedPoint", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]));
+    for name in ["C:\\data\\run\\t.xml", "/home/me/t.xml", "t.xml"] {
+        let out = read(name, &bytes, &at("2026-01-15")).unwrap();
+        let ds = layer(&out, "t DesignatedPoint");
+        assert!(ds.fields.iter().all(|f| f.name.chars().count() <= MAX_NAME + 1), "{name}");
+        assert!(ds.fields.iter().any(|f| f.name.ends_with('…')));
+    }
+    let e = read("/secret/dir/x.kml", b"<kml xmlns=\"http://www.opengis.net/kml/2.2\"/>", &at("2026-01-15")).unwrap_err().to_string();
+    assert!(e.starts_with("x.kml: not an AIXM message"), "{e}");
+}
