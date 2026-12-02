@@ -19,11 +19,10 @@ secrets.*
 *.jks
 *.keystore
 # Kept though named like one: source where keys never go by convention (the crates' and plugins'
-# Rust, the plugins' scripts and tests), documentation, and examples. A secrets.py or
-# credentials.py anywhere else, the root's scripts/ included, stays ignored.
+# Rust, wherever it is under them, the plugins' scripts and tests), documentation, and examples.
+# A secrets.py or credentials.py anywhere else, the root's scripts/ included, stays ignored.
 !/crates/**/*.rs
-!/plugins/*/src/**/*.rs
-!/plugins/*/tests/*.rs
+!/plugins/**/*.rs
 !/plugins/*/scripts/*.py
 !/plugins/*/tests/*.py
 !*.md
