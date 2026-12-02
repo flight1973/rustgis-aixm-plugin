@@ -104,6 +104,14 @@ def platform_name() -> str:
     return names[sys.platform]
 
 
+def cargo_target(repo: Path) -> Path:
+    """Where cargo builds: CARGO_TARGET_DIR when it is set and not empty (relative to the
+    repository, as cargo run there takes it), else the repository's target/, as the web script
+    finds it."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or repo / "target")
+    return target if target.is_absolute() else repo / target
+
+
 def archive(files: dict[str, bytes]) -> bytes:
     """Zip a package's files reproducibly, with Unix modes.
 
@@ -305,9 +313,7 @@ def main() -> int:
             platform = platform_name()
             platforms = [platform]
             binaries = repo / "dist" / ".binaries"
-            target = Path(os.environ.get("CARGO_TARGET_DIR", repo / "target"))
-            if not target.is_absolute():
-                target = repo / target
+            target = cargo_target(repo)
             destination = binaries / platform / PLATFORMS[platform]
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target / "release" / PLATFORMS[platform], destination)

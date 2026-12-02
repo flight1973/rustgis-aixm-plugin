@@ -157,6 +157,15 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(PACKAGE.main(), 1)
         cargo.assert_not_called()
 
+    def test_cargo_target_is_cargo_target_dir_when_set_and_not_empty(self):
+        """An empty CARGO_TARGET_DIR is unset; a relative one is the repository's."""
+        for value, want in (("", self.repo / "target"), ("out", self.repo / "out"), (self.temp.name, self.repo)):
+            with patch.dict(os.environ, {"CARGO_TARGET_DIR": value}):
+                self.assertEqual(PACKAGE.cargo_target(self.repo), want, value)
+        with patch.dict(os.environ):
+            os.environ.pop("CARGO_TARGET_DIR", None)
+            self.assertEqual(PACKAGE.cargo_target(self.repo), self.repo / "target")
+
     def test_missing_platform_binary_is_rejected(self):
         """An incomplete release fails instead of silently publishing one platform."""
         (self.binaries / "windows/plugin.exe").unlink()
