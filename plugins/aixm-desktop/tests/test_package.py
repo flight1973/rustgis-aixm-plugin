@@ -236,6 +236,36 @@ class PackageTests(unittest.TestCase):
         checks.assert_not_called()
         self.assertIn("Visual C++ Redistributable", said.getvalue())
         self.assertFalse(list((self.repo / "dist").glob("*.rgplugin")))
+        # Checked where cargo built it: it is never copied into dist/.
+        self.assertFalse((self.repo / "dist").exists())
+
+    def test_ci_binaries_needing_the_visual_cpp_runtime_arent_packaged(self):
+        """Packaging CI's executables (--binaries) checks the Windows one too: one that imports
+        vcruntime stops the packaging before anything is written; a static one is packaged."""
+        windows = self.binaries / "windows" / "plugin.exe"
+
+        def run(argv):
+            with (
+                patch.object(PACKAGE, "ROOT", self.root),
+                patch.object(PACKAGE.subprocess, "run") as cargo,
+                patch.object(PACKAGE.sys, "argv", argv),
+                patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/example"}),
+                contextlib.redirect_stderr(io.StringIO()) as said,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                code = PACKAGE.main()
+            cargo.assert_not_called()
+            return code, said.getvalue()
+
+        windows.write_bytes(FIXTURES.executable(["KERNEL32.dll", "VCRUNTIME140.dll"], []))
+        code, said = run(["package.py", "--binaries", str(self.binaries), "--offline"])
+        self.assertEqual(code, 1)
+        self.assertIn("Visual C++ Redistributable", said)
+        self.assertFalse((self.repo / "dist").exists())
+        windows.write_bytes(FIXTURES.executable(["KERNEL32.dll"], []))
+        code, said = run(["package.py", "--binaries", str(self.binaries), "--offline"])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(list((self.repo / "dist").glob("*.rgplugin"))), 3)
 
 
 if __name__ == "__main__":

@@ -343,6 +343,8 @@ def main() -> int:
         if args.binaries:
             binaries = args.binaries
             platforms = list(PLATFORMS)
+            # CI's Windows executable is checked as a local build is, before anything is packaged.
+            check_static_runtime(binaries / "windows" / PLATFORMS["windows"])
         else:
             platform = platform_name()
             subprocess.run(
@@ -353,12 +355,13 @@ def main() -> int:
             )
             platforms = [platform]
             binaries = repo / "dist" / ".binaries"
-            target = cargo_target(repo)
+            built = cargo_target(repo) / "release" / PLATFORMS[platform]
+            # Checked where cargo built it, so one that fails never reaches dist/.
+            if platform == "windows":
+                check_static_runtime(built)
             destination = binaries / platform / PLATFORMS[platform]
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target / "release" / PLATFORMS[platform], destination)
-            if platform == "windows":
-                check_static_runtime(destination)
+            shutil.copy2(built, destination)
         checks = None if args.offline else registry_checks(repo)
         if checks is None:
             print("warning: --offline: the registry's checks weren't run", file=sys.stderr)
