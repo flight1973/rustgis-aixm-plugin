@@ -2556,9 +2556,34 @@ const VALUE_OVERHEAD: usize = 24;
 /// Bytes wrapping slices may add whatever the file's size.
 const MIN_WRAP_BYTES: usize = 16 << 20;
 
+/// What wrapping members and slices in namespace declarations to parse them may still take: the
+/// copies parsed besides the file (`work`, each dropped once parsed, so work rather than memory:
+/// four times the file, or [`MIN_WRAP_BYTES`]), and what the scopes kept and one feature's wrapped
+/// slices hold at once (`held`, within the read's plan).
+struct Wrapping {
+    work: usize,
+    held: usize,
+}
+
+impl Wrapping {
+    /// Takes `cost` bytes of work, and of what is held too when `held`; false (taking nothing) past
+    /// either.
+    fn take(&mut self, cost: usize, held: bool) -> bool {
+        if cost > self.work || (held && cost > self.held) {
+            return false;
+        }
+        self.work -= cost;
+        if held {
+            self.held -= cost;
+        }
+        true
+    }
+}
+
 /// The scope (an index into `scopes`) of the namespaces in force where slice `sl` is written: the
 /// root's (0) unless its member, feature, time slice or itself declares more, when they are
-/// written out once for every slice like it. `None` when writing them would pass `wrap_left`.
+/// written out once for every slice like it, and kept once. `None` when writing or keeping them
+/// would pass what `wrapping` has left.
 fn scope_of(
     sl: Node,
     text: &str,
@@ -2566,7 +2591,7 @@ fn scope_of(
     prefix: usize,
     scopes: &mut Vec<String>,
     ids: &mut HashMap<String, usize>,
-    wrap_left: &mut usize,
+    wrapping: &mut Wrapping,
 ) -> Option<usize> {
     // The start tags between the member and the slice's first child, looked at for declarations.
     let declares = sl.ancestors().take_while(|a| a.parent_element().is_some()).any(|a| {
@@ -2596,7 +2621,9 @@ fn scope_of(
     };
     let cost =
         sl.namespaces().filter(|n| n.name() != Some("xml")).map(|n| escaped(n.uri()) + n.name().map_or(0, str::len) + 10).sum::<usize>();
-    *wrap_left = wrap_left.checked_sub(cost)?;
+    if !wrapping.take(cost, false) {
+        return None;
+    }
     let mut decls = String::with_capacity(cost);
     for n in sl.namespaces().filter(|n| n.name() != Some("xml")) {
         let uri = n.uri().replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
@@ -2607,6 +2634,10 @@ fn scope_of(
     }
     if let Some(&i) = ids.get(&decls) {
         return Some(i);
+    }
+    // Kept twice (in the list and as its key).
+    if !wrapping.take(2 * decls.len(), true) {
+        return None;
     }
     scopes.push(decls.clone());
     ids.insert(decls, scopes.len() - 1);
@@ -2924,8 +2955,8 @@ fn read_within_reporting(
     // slice has in scope besides (declared on its member, feature or itself), each written once.
     let mut scopes: Vec<String> = vec![index.namespaces.clone()];
     let mut scope_ids: HashMap<String, usize> = HashMap::default();
-    // What wrapping slices may add to the text parsed, whatever namespaces they declare.
-    let mut wrap_left = allow.wrap;
+    // What wrapping members and slices may add to the text parsed, whatever namespaces they declare.
+    let mut wrapping = Wrapping { work: text.len().saturating_mul(4).max(MIN_WRAP_BYTES), held: allow.wrap };
     let prefix = "<m".len() + index.namespaces.len() + ">".len();
     // Features with a slice the limits left unread: what they are then can't be known.
     let mut withheld: HashSet<String> = HashSet::default();
@@ -2935,13 +2966,11 @@ fn read_within_reporting(
             continue;
         };
         // Each member is parsed in a copy of the root's declarations: paid before it is written, so
-        // a root declaring thousands can't make the copies outgrow the file.
-        let extra = index.namespaces.len() + "<m></m>".len();
-        if extra > wrap_left {
+        // a root declaring thousands can't make the copies outgrow the file. One is held at a time.
+        if !wrapping.take(index.namespaces.len() + "<m></m>".len(), false) {
             notes.past_limits += 1;
             continue;
         }
-        wrap_left -= extra;
         let mut wrapped = String::new();
         wrap(member, &mut wrapped);
         let Ok(doc) = crate::xml::parse_within(&wrapped, options(), &mut work_left) else {
@@ -2959,7 +2988,7 @@ fn read_within_reporting(
                     notes.unreadable_members += 1;
                     continue;
                 };
-                let Some(scope) = scope_of(sl, text, start, prefix, &mut scopes, &mut scope_ids, &mut wrap_left) else {
+                let Some(scope) = scope_of(sl, text, start, prefix, &mut scopes, &mut scope_ids, &mut wrapping) else {
                     // Its feature is left out: what it was then may be this slice.
                     notes.past_limits += 1;
                     cut = true;
@@ -3059,7 +3088,10 @@ fn read_within_reporting(
     if !progress(&format!("Reading {} features at the date", order.len())) {
         return Err(stopped());
     }
+    // What the last feature's wrapped slices held: given back once they are dropped.
+    let mut held_for_slices = 0;
     for (done, key) in order.iter().enumerate() {
+        wrapping.held += std::mem::take(&mut held_for_slices);
         if done > 0 && done % PROGRESS_EVERY == 0 && !progress(&format!("Read {done} of {} features at the date", order.len())) {
             return Err(stopped());
         }
@@ -3113,11 +3145,11 @@ fn read_within_reporting(
             let decls = scopes.get(sl.scope).map_or("", String::as_str);
             let body = text.get(sl.range.0..sl.range.1).unwrap_or_default();
             let extra = decls.len() + "<m></m>".len();
-            if extra > wrap_left {
+            if !wrapping.take(extra, true) {
                 texts.push(String::new());
                 continue;
             }
-            wrap_left -= extra;
+            held_for_slices += extra;
             texts.push(format!("<m{decls}>{body}</m>"));
         }
         let docs: Vec<Option<Document>> =

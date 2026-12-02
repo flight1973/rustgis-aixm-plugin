@@ -2569,6 +2569,23 @@ fn a_correction_left_out_at_the_limits_withholds_its_feature() {
     assert!((0..ds.features.len()).any(|i| value(ds, i, "name") == Value::Text("C11".into())), "{:?}", said(&out));
 }
 
+#[test]
+fn a_file_of_many_small_members_reads_whole_at_the_size_admitted() {
+    // Each member and slice is parsed in a copy of the root's declarations: work done once each,
+    // not memory kept, so a file of many small features (as the FAA's are) reads whole at the least
+    // memory a file of its size is admitted with.
+    let n = 2_000;
+    let members: String =
+        (0..n).map(|i| point(&format!("p{i}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, &format!("P{i}"))])).collect();
+    let bytes = message(&members);
+    let planned = bytes.len() * HELD_PER_BYTE;
+    let copies = 2 * n * (NS.len() + "<m></m>".len());
+    assert!(copies > share(planned, SHARE_WRAP), "counted as memory, the copies would pass it");
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features.len(), n);
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+}
+
 fn unnumbered(s: String) -> String {
     let start = s.find("<aixm:sequenceNumber>").unwrap_or(0);
     let end = s.find("</aixm:correctionNumber>").map_or(start, |e| e + "</aixm:correctionNumber>".len());
