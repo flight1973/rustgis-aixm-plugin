@@ -2691,12 +2691,28 @@ pub struct Limits {
     pub planned: usize,
     /// What the largest file is, for the message refusing a larger one ("the 64 MB {this}").
     pub max_file_is: &'static str,
+    /// The most points arcs and geodesics may add, besides their share of `planned`: no more than
+    /// the reply can hold, so a file of many arcs draws them with fewer points rather than losing
+    /// rows from the reply. `usize::MAX` leaves it to the share.
+    pub max_added_points: usize,
 }
 
 impl Limits {
     /// The WebAssembly plugin's: the 64 MB RustGIS hands a plugin's `file` parameter, and
-    /// [`PLANNED`] of the 512 MB it runs in.
-    pub const WEB: Limits = Limits { max_file_bytes: MAX_FILE_BYTES, planned: PLANNED, max_file_is: "a plugin is handed" };
+    /// [`PLANNED`] of the 512 MB it runs in. Its share of that bounds the points arcs and geodesics
+    /// add (1,048,576).
+    pub const WEB: Limits =
+        Limits { max_file_bytes: MAX_FILE_BYTES, planned: PLANNED, max_file_is: "a plugin is handed", max_added_points: usize::MAX };
+
+    /// Whether the read's allowances stay within `planned` for every file these limits admit, each
+    /// such file having room for its written positions (one for each [`WRITTEN_POSITION_BYTES`]).
+    pub fn plan_holds(&self) -> bool {
+        let largest = self.max_file_bytes.min(self.planned / HELD_PER_BYTE);
+        (0..=64).map(|k| largest / 64 * k).chain([largest]).all(|len| {
+            let a = allowances(len, self.planned, MIN_ROW_BYTES * 4, self.max_added_points);
+            a.bytes() <= self.planned && a.written >= len / WRITTEN_POSITION_BYTES
+        })
+    }
 }
 
 /// [`read`] within `limits`: a file larger than they allow is refused with a way out, rather than
@@ -2716,7 +2732,7 @@ pub fn read_reporting(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<(Dataset, ReadReport)>> {
     check_size(file_name, bytes.len() as u64, limits)?;
-    read_within_reporting(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned, progress)
+    read_within_reporting(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned, limits.max_added_points, progress)
 }
 
 /// How many features are read at the date between progress reports (fewer in the tests, so they
@@ -2748,13 +2764,16 @@ const PLANNED: usize = 128 << 20;
 /// Sixteenths of [`PLANNED`]: the rows read (and those held for tables), the tables made of them,
 /// the paths of nested values, the namespaces slices are wrapped in, the coordinates written in
 /// the file, and the points arcs and geodesics add.
-const SHARE_ROWS: usize = 5;
-const SHARE_DENSE: usize = 4;
+const SHARE_ROWS: usize = 4;
+const SHARE_DENSE: usize = 3;
 const SHARE_PATHS: usize = 2;
 const SHARE_WRAP: usize = 1;
-const SHARE_WRITTEN: usize = 2;
+const SHARE_WRITTEN: usize = 4;
 const SHARE_ADDED: usize = 2;
 const _: () = assert!(SHARE_ROWS + SHARE_DENSE + SHARE_PATHS + SHARE_WRAP + SHARE_WRITTEN + SHARE_ADDED == 16);
+// The written positions' share of the least a file is admitted with ([`HELD_PER_BYTE`] times it)
+// holds one position of 16 bytes for each [`WRITTEN_POSITION_BYTES`] of the file.
+const _: () = assert!(HELD_PER_BYTE * SHARE_WRITTEN * WRITTEN_POSITION_BYTES >= 16 * std::mem::size_of::<Coord>());
 
 /// `sixteenths` of `planned`.
 fn share(planned: usize, sixteenths: usize) -> usize {
@@ -2762,20 +2781,55 @@ fn share(planned: usize, sixteenths: usize) -> usize {
 }
 
 /// The points arcs and geodesics may add to a file of `len` bytes read within `planned`: one for
-/// each byte of the file, and at least [`MIN_ADDED_POINTS`], within their share of `planned`. So
-/// the limits decide it: the WebAssembly plugin's 128 MiB ([`Limits::WEB`]) allows 1,048,576
-/// points, a native program's larger plan more.
-fn added_points(len: usize, planned: usize) -> usize {
-    len.max(MIN_ADDED_POINTS).min(share(planned, SHARE_ADDED) / std::mem::size_of::<Coord>())
+/// each byte of the file, and at least [`MIN_ADDED_POINTS`], within their share of `planned` and
+/// `max_added` (what the reply can hold, [`Limits::max_added_points`]). So the limits decide it:
+/// the WebAssembly plugin's 128 MiB ([`Limits::WEB`]) allows 1,048,576 points, a native program's
+/// larger plan more, up to what its reply holds.
+fn added_points(len: usize, planned: usize, max_added: usize) -> usize {
+    len.max(MIN_ADDED_POINTS).min(share(planned, SHARE_ADDED) / std::mem::size_of::<Coord>()).min(max_added)
 }
 
-/// The fewest bytes of the file a position read is allowed for: the written positions' allowance
-/// is the larger of its share of [`PLANNED`] and one position for each of these bytes, so a file
-/// whose positions are written with a few decimals ("52.3612 13.4912 ", 16 bytes) reads whole at
-/// any size [`HELD_PER_BYTE`] admits. Read at 16 bytes each, positions hold at most twice the bytes
-/// they are written in, within the three [`HELD_PER_BYTE`] sets aside for everything a read holds.
-/// A file of shorter positions may run out of them: the features past that are left out, and said.
-const WRITTEN_POSITION_BYTES: usize = 8;
+/// What a read of a file of `len` bytes within `planned` may hold: bytes of rows, tables, paths
+/// and wrapped namespaces, and the positions written in the file and the points added to them.
+/// Each is within its share of `planned`, so together they never pass it.
+struct Allowances {
+    rows: usize,
+    dense: usize,
+    paths: usize,
+    wrap: usize,
+    written: usize,
+    added: usize,
+}
+
+impl Allowances {
+    /// What they come to together, in bytes.
+    fn bytes(&self) -> usize {
+        let coord = std::mem::size_of::<Coord>();
+        [self.rows, self.dense, self.paths, self.wrap, self.written.saturating_mul(coord), self.added.saturating_mul(coord)]
+            .into_iter()
+            .fold(0, usize::saturating_add)
+    }
+}
+
+/// The [`Allowances`] of a file of `len` bytes, its tables at most eight times its size or
+/// `dense_floor` bytes when that is more, and at most `max_added` points added.
+fn allowances(len: usize, planned: usize, dense_floor: usize, max_added: usize) -> Allowances {
+    Allowances {
+        rows: len.saturating_mul(4).max(MIN_ROW_BYTES).min(share(planned, SHARE_ROWS)),
+        dense: len.saturating_mul(8).max(dense_floor).min(share(planned, SHARE_DENSE)),
+        paths: len.saturating_mul(2).max(MIN_ROW_BYTES).min(share(planned, SHARE_PATHS)),
+        wrap: len.saturating_mul(4).max(MIN_WRAP_BYTES).min(share(planned, SHARE_WRAP)),
+        written: share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>(),
+        added: added_points(len, planned, max_added),
+    }
+}
+
+/// The fewest bytes of the file a written position is allowed for: the written positions' share
+/// of the least a file is admitted with holds one position for each of these bytes, so a file whose
+/// positions are written with eight decimals ("38.94445278 -77.45580833", as the FAA writes them)
+/// reads whole at any size [`HELD_PER_BYTE`] admits. A file of shorter positions may run out of
+/// them: the features past that are left out, and said.
+const WRITTEN_POSITION_BYTES: usize = 24;
 
 /// The largest file the WebAssembly plugin reads: what RustGIS hands a plugin's `file` parameter.
 pub const MAX_FILE_BYTES: usize = 64 << 20;
@@ -2793,7 +2847,7 @@ pub const HELD_PER_BYTE: usize = 3;
 /// more.
 #[cfg(test)]
 fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize, planned: usize) -> Result<Vec<(Dataset, ReadReport)>> {
-    read_within_reporting(file_name, bytes, opts, dense_floor, planned, &mut |_| {})
+    read_within_reporting(file_name, bytes, opts, dense_floor, planned, usize::MAX, &mut |_| {})
 }
 
 /// [`read_reporting`] past its file's size check, its tables of at most eight times the file's
@@ -2804,6 +2858,7 @@ fn read_within_reporting(
     opts: &Options,
     dense_floor: usize,
     planned: usize,
+    max_added: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<(Dataset, ReadReport)>> {
     // The file's own name, without the folders a path gives (either kind of slash), as messages and
@@ -2828,6 +2883,7 @@ fn read_within_reporting(
         )));
     }
     let text = text.trim_start_matches('\u{feff}');
+    let allow = allowances(text.len(), planned, dense_floor, max_added);
     let stem = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("AIXM").to_string();
     let Some(at) = opts.at.filter(|t| t.is_finite()) else {
         return Err(DataError::Format(format!("{file_name}: no effective date given (an AIXM effective date is written like 2026-01-15)")));
@@ -2864,7 +2920,7 @@ fn read_within_reporting(
     let mut scopes: Vec<String> = vec![index.namespaces.clone()];
     let mut scope_ids: HashMap<String, usize> = HashMap::default();
     // What wrapping slices may add to the text parsed, whatever namespaces they declare.
-    let mut wrap_left = text.len().saturating_mul(4).max(MIN_WRAP_BYTES).min(share(planned, SHARE_WRAP));
+    let mut wrap_left = allow.wrap;
     let prefix = "<m".len() + index.namespaces.len() + ">".len();
     // Features with a slice the limits left unread: what they are then can't be known.
     let mut withheld: HashSet<String> = HashSet::default();
@@ -2947,16 +3003,11 @@ fn read_within_reporting(
     let links: Links = std::rc::Rc::new(gml_links);
     // Second pass: each feature in force at the date, from its slices.
     // The nested paths of every row, each kept once.
-    let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths {
-        limit: text.len().saturating_mul(2).max(MIN_ROW_BYTES).min(share(planned, SHARE_PATHS)),
-        ..Paths::default()
-    }));
-    let mut layers =
-        Layers { bytes_left: text.len().saturating_mul(4).max(MIN_ROW_BYTES).min(share(planned, SHARE_ROWS)), ..Layers::default() };
-    let coord = std::mem::size_of::<Coord>();
+    let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths { limit: allow.paths, ..Paths::default() }));
+    let mut layers = Layers { bytes_left: allow.rows, ..Layers::default() };
     let mut shapes = Shapes {
-        budget: added_points(text.len(), planned),
-        written_left: (text.len() / WRITTEN_POSITION_BYTES).max(share(planned, SHARE_WRITTEN) / coord),
+        budget: allow.added,
+        written_left: allow.written,
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
     };
@@ -3186,7 +3237,7 @@ fn read_within_reporting(
     progress("Making the layers' columns");
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
-    let mut dense_left = text.len().saturating_mul(8).max(dense_floor).min(share(planned, SHARE_DENSE));
+    let mut dense_left = allow.dense;
     finish(&stem, at, layers, notes, &index, shapes.budget == 0, &paths, &mut dense_left)
 }
 
@@ -3850,7 +3901,7 @@ fn finish(
         "without an srsName read as urn:ogc:def:crs:EPSG::4326 (latitude first)",
     );
     if budget_spent {
-        file.messages.push("arcs and geodesics added more points than the file's size (or the memory set aside for the read) allows: the rest were drawn with fewer points");
+        file.messages.push("arcs and geodesics added more points than the file's size, the memory set aside for the read or the result's size allows: the rest were drawn with fewer points");
     }
     let mut kinds_with_labels: HashMap<String, usize> = HashMap::default();
     for l in &layers.list {

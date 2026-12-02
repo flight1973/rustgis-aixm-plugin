@@ -28,6 +28,13 @@ pub const MAX_REPLY_BYTES: usize = 60 << 20;
 /// What a written position takes, at most: two numbers of up to 24 characters each (as
 /// `-1.2345678901234567e-300` is written), the brackets and the commas.
 const POSITION_BYTES: usize = 2 * 24 + 4;
+/// The most points arcs and geodesics may add for a result of `budget` bytes
+/// ([`crate::aixm::Limits::max_added_points`]): what half of it holds as written positions, so the
+/// other half is left for the positions the file writes and the rows' values, and a file of many
+/// arcs draws them with fewer points rather than losing rows.
+pub const fn added_points_within(budget: usize) -> usize {
+    budget / 2 / POSITION_BYTES
+}
 /// What each part of a shape (a line, a ring, a polygon) adds: its brackets and comma.
 const PART_BYTES: usize = 4;
 /// What a row takes besides its positions and values

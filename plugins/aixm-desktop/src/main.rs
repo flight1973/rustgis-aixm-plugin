@@ -45,11 +45,14 @@ pub const PLANNED_TOTAL: usize = 2816 << 20;
 /// What the program reads, within [`PLANNED_TOTAL`]: files of up to 512 MB, and what is left of
 /// the plan once the file and the reply are counted for the read to hold beside the file. That is
 /// more than three times the largest file, so the size check is the one that refuses: a file within
-/// it is never refused as needing more than the read may hold.
+/// it is never refused as needing more than the read may hold. Arcs and geodesics add at most the
+/// points half of [`REPLY_BYTES`] holds (2,419,693), so a file of many arcs draws them with fewer
+/// points, and says so, rather than losing rows from the reply.
 pub const LIMITS: aixm::Limits = aixm::Limits {
     max_file_bytes: MAX_FILE_BYTES,
     planned: PLANNED_TOTAL - MAX_FILE_BYTES - REPLY_HELD_PER_BYTE * REPLY_BYTES,
     max_file_is: "AIXM (Desktop) reads",
+    max_added_points: output::added_points_within(REPLY_BYTES),
 };
 const _: () = assert!(
     REPLY_BYTES < 256 << 20
@@ -230,6 +233,43 @@ mod tests {
         assert!(web.contains("larger than the 64 MB a plugin is handed"), "{web}");
         let e = aixm::check_size("donlon-aixm.xml", LIMITS.max_file_bytes as u64 + 1, &LIMITS).unwrap_err().to_string();
         assert_eq!(e, "donlon-aixm.xml is larger than the 512 MB AIXM (Desktop) reads: read a smaller extract of it");
+    }
+
+    /// A message of `n` airspaces, each a circle of 1,000 km radius (about 2,200 points drawn
+    /// within a meter), written in about 1,300 bytes.
+    fn circles(n: usize) -> Vec<u8> {
+        let ns = r#"xmlns:message="http://www.aixm.aero/schema/5.1.1/message" xmlns:aixm="http://www.aixm.aero/schema/5.1.1" xmlns:gml="http://www.opengis.net/gml/3.2""#;
+        let mut text = format!("<?xml version=\"1.0\"?>\n<message:AIXMBasicMessage {ns}>");
+        for i in 0..n {
+            text.push_str(&format!(
+                r#"<message:hasMember><aixm:Airspace gml:id="a{i}"><gml:identifier codeSpace="urn:uuid:">c{i}</gml:identifier><aixm:timeSlice><aixm:AirspaceTimeSlice gml:id="s{i}"><gml:validTime><gml:TimePeriod gml:id="t{i}"><gml:beginPosition>2025-01-01T00:00:00Z</gml:beginPosition><gml:endPosition indeterminatePosition="unknown"/></gml:TimePeriod></gml:validTime><aixm:interpretation>BASELINE</aixm:interpretation><aixm:sequenceNumber>1</aixm:sequenceNumber><aixm:correctionNumber>0</aixm:correctionNumber><aixm:geometryComponent><aixm:AirspaceGeometryComponent gml:id="g{i}"><aixm:operation>BASE</aixm:operation><aixm:operationSequence>1</aixm:operationSequence><aixm:theAirspaceVolume><aixm:AirspaceVolume gml:id="v{i}"><aixm:horizontalProjection><aixm:Surface srsName="urn:ogc:def:crs:EPSG::4326" gml:id="p{i}"><gml:patches><gml:PolygonPatch><gml:exterior><gml:Ring><gml:curveMember><aixm:Curve gml:id="k{i}"><gml:segments><gml:CircleByCenterPoint numArc="1"><gml:pos>10 {}</gml:pos><gml:radius uom="km">1000</gml:radius></gml:CircleByCenterPoint></gml:segments></aixm:Curve></gml:curveMember></gml:Ring></gml:exterior></gml:PolygonPatch></gml:patches></aixm:Surface></aixm:horizontalProjection></aixm:AirspaceVolume></aixm:theAirspaceVolume></aixm:AirspaceGeometryComponent></aixm:geometryComponent></aixm:AirspaceTimeSlice></aixm:timeSlice></aixm:Airspace></message:hasMember>"#,
+                (i % 300) as i64 - 150
+            ));
+        }
+        text.push_str("</message:AIXMBasicMessage>");
+        text.into_bytes()
+    }
+
+    #[test]
+    fn a_message_of_many_arcs_keeps_its_rows_drawing_them_with_fewer_points() {
+        // The desktop's limits with a 2 MiB reply in place of its 240 MiB one, the points arcs add
+        // tied to it as they are to REPLY_BYTES: 300 circles want about 667,000 points, past what the
+        // reply holds. Every row is kept, the arcs drawn coarser, and that is said.
+        let reply = 2 << 20;
+        let limits = aixm::Limits { max_added_points: output::added_points_within(reply), ..LIMITS };
+        let bytes = circles(300);
+        let opts = aixm::Options::at_text("2026-01-15").unwrap_or_default();
+        let out = output::tool_output_within(aixm::read_limited("circles.xml", &bytes, &opts, &limits).unwrap(), reply);
+        let rows = out["layers"][0]["geojson"]["features"].as_array().map_or(0, Vec::len);
+        assert_eq!(rows, 300, "{}", out["messages"]);
+        let said = out["messages"].to_string();
+        assert!(said.contains("drawn with fewer points"), "{said}");
+        assert!(!said.contains("left out"), "{said}");
+        // Without that cap the arcs take more points than the reply holds: rows are lost.
+        let uncapped = aixm::Limits { max_added_points: usize::MAX, ..LIMITS };
+        let out = output::tool_output_within(aixm::read_limited("circles.xml", &bytes, &opts, &uncapped).unwrap(), reply);
+        assert!(out["layers"][0]["geojson"]["features"].as_array().map_or(0, Vec::len) < 300);
+        assert!(out["messages"].to_string().contains("left out"));
     }
 
     /// A folder of the system's temporary one, removed when it is dropped.

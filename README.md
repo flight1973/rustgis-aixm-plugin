@@ -172,9 +172,9 @@ SNAPSHOT, and that is said.
   (one kind of feature, or one region), or use AIXM (Desktop).
 - **Memory.** A read is planned at up to three times the file's size beside it, within 128 MB
   split among its rows, tables, nested values and coordinates; a file past that is refused before
-  it is read. Coordinates written with a few decimals or more are read whole at any size admitted
-  (a position for every 8 bytes of the file, or 1,048,576 positions, whichever is more). A file of
-  shorter positions can run out: the read keeps what it has, the feature it ran out in is kept
+  it is read. Coordinates written with eight decimals or more (`38.94445278 -77.45580833`) are
+  read whole at any size admitted: the coordinates' share holds a position for every 24 bytes of
+  the file (2,097,152 positions in AIXM (Web)). A file of shorter positions can run out: the read keeps what it has, the feature it ran out in is kept
   without the shapes past that point, and the message names it and counts the features after it,
   which are left out. Rows and values past their share are left out and counted.
 - **Result.** The GeoJSON returned is kept within 60 MB, counted at the most each position and
@@ -198,6 +198,8 @@ SNAPSHOT, and that is said.
   text itself is often half that). Past about 250 MB of AIXM, some layers usually lose rows, and
   sooner for dense coordinates (a 250 MB message of dense airspace kept 2,266 of its 4,826
   airspaces); each says how many. Read a smaller extract, or one kind of feature, for the rest.
+  Arcs and geodesics add at most 2,419,693 points, what half the result holds: past that they are
+  drawn with fewer points, and the result says so, so a message of many arcs keeps its rows.
 
 ### Both
 

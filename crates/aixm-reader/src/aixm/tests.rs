@@ -3015,15 +3015,15 @@ fn border(id: &str, list: &str) -> String {
 
 #[test]
 fn a_file_dense_with_coordinates_reads_whole_at_the_size_admitted() {
-    // Positions of ten bytes, a GeoBorder's read twice (for the borders that follow it, and for
-    // its own row) and paid for once, at the most memory a file of its size is admitted with: the
-    // allowance holds them once, not twice.
+    // Positions of WRITTEN_POSITION_BYTES (eight decimals), a GeoBorder's read twice (for the
+    // borders that follow it, and for its own row) and paid for once, at the least memory a file of
+    // its size is admitted with: the allowance holds them once, not twice.
     let n = 20_000;
-    let list: String = (0..n).map(|i| format!("50.{} 10.{} ", i % 10, i % 7)).collect();
+    let list: String = (0..n).map(|i| format!("50.{:08} 10.{:08} ", i % 10, i % 7)).collect();
+    assert_eq!(list.len(), n as usize * WRITTEN_POSITION_BYTES);
     let bytes = message(&border("g", &list));
     let planned = bytes.len() * HELD_PER_BYTE;
-    assert!(share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() < n as usize, "the share alone would run out");
-    assert!(bytes.len() / WRITTEN_POSITION_BYTES < 2 * n as usize, "paid for twice, it would run out");
+    assert!(share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() < 2 * n as usize, "paid for twice, it would run out");
     let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap();
     match &layer(&out, "t GeoBorder").features[0].geometry {
         Some(Geometry::Line(l)) => assert_eq!(l[0].len(), n as usize),
@@ -3132,7 +3132,8 @@ fn names_from_the_file_are_kept_to_a_length_and_paths_are_left_off() {
 #[test]
 fn a_file_past_the_limits_given_is_refused_before_it_is_read_and_says_them() {
     let opts = at("2026-01-15");
-    let small = Limits { max_file_bytes: DONLON.len() - 1, planned: usize::MAX, max_file_is: "this reader takes" };
+    let small =
+        Limits { max_file_bytes: DONLON.len() - 1, planned: usize::MAX, max_file_is: "this reader takes", max_added_points: usize::MAX };
     let e = read_limited("/data/donlon-aixm.xml", DONLON, &opts, &small).unwrap_err().to_string();
     assert_eq!(e, "donlon-aixm.xml is larger than the 0 MB this reader takes: read a smaller extract of it");
     // At the limit it is read, as with the WebAssembly plugin's.
@@ -3151,18 +3152,37 @@ fn a_file_past_the_limits_given_is_refused_before_it_is_read_and_says_them() {
 fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
     // The WebAssembly plugin's are what they were (a file's size, from 1,000,000 to 4,000,000,
     // within 2/16 of its 128 MiB at 16 bytes a point): 1,048,576 at most, whatever the file's size.
-    let web = Limits::WEB.planned;
+    let (web, all) = (Limits::WEB.planned, Limits::WEB.max_added_points);
     for len in [0, 10 << 20, 64 << 20] {
-        assert_eq!(added_points(len, web), len.clamp(1_000_000, 4_000_000).min(1_048_576), "{len}");
+        assert_eq!(added_points(len, web, all), len.clamp(1_000_000, 4_000_000).min(1_048_576), "{len}");
     }
     // A native program's larger plan allows more: one for each byte of a large file, past the
     // web plugin's (and past the 4,000,000 it once allowed any read).
     let desktop = HELD_PER_BYTE * (512 << 20);
-    assert_eq!(added_points(6 << 20, desktop), 6 << 20);
-    assert!(added_points(300 << 20, desktop) > 4_000_000);
-    assert!(added_points(300 << 20, desktop) > added_points(300 << 20, web));
+    assert_eq!(added_points(6 << 20, desktop, all), 6 << 20);
+    assert!(added_points(300 << 20, desktop, all) > 4_000_000);
+    assert!(added_points(300 << 20, desktop, all) > added_points(300 << 20, web, all));
+    // Within what the reply holds, when the limits say it.
+    let reply = crate::output::added_points_within(240 << 20);
+    assert_eq!(added_points(300 << 20, desktop, reply), reply);
+    assert_eq!(added_points(6 << 20, web, reply), 1_048_576);
     // And a plan too small for the least still bounds it.
-    assert_eq!(added_points(64 << 20, 16 << 10), (16 << 10) / 16 * 2 / 16);
+    assert_eq!(added_points(64 << 20, 16 << 10, all), (16 << 10) / 16 * 2 / 16);
+}
+
+#[test]
+fn the_allowances_together_stay_within_the_plan() {
+    // At the web plugin's limits, at a native program's (the desktop's 1,584 MiB for files of up
+    // to 512 MB), and at a plan of three times the file: every file admitted has room for a
+    // position for each WRITTEN_POSITION_BYTES of it, and the allowances never pass the plan.
+    let desktop = Limits { max_file_bytes: 512 << 20, planned: 1584 << 20, max_file_is: "", max_added_points: 2_419_693 };
+    assert!(Limits::WEB.plan_holds() && desktop.plan_holds());
+    for len in [0, 1, 1000, 1 << 20, 10 << 20, 64 << 20, 512 << 20] {
+        let planned = len * HELD_PER_BYTE;
+        let a = allowances(len, planned, MIN_ROW_BYTES * 4, usize::MAX);
+        assert!(a.written >= len / WRITTEN_POSITION_BYTES && a.bytes() <= planned, "{len}");
+        assert!(Limits { max_file_bytes: len, planned, ..desktop }.plan_holds(), "{len}");
+    }
 }
 
 #[test]
