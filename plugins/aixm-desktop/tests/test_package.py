@@ -267,6 +267,25 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertEqual(len(list((self.repo / "dist").glob("*.rgplugin"))), 3)
 
+    def test_ci_binaries_without_the_windows_one_say_which_is_missing(self):
+        """Packaging CI's executables (--binaries) without windows/plugin.exe says that platform's
+        executable is missing, as packaging does, not the file system's error."""
+        (self.binaries / "windows" / "plugin.exe").unlink()
+        with (
+            patch.object(PACKAGE, "ROOT", self.root),
+            patch.object(PACKAGE.subprocess, "run") as cargo,
+            patch.object(PACKAGE, "registry_checks") as checks,
+            patch.object(PACKAGE.sys, "argv", ["package.py", "--binaries", str(self.binaries), "--offline"]),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(PACKAGE.main(), 1)
+        cargo.assert_not_called()
+        checks.assert_not_called()
+        self.assertIn(f"missing or empty windows executable: {self.binaries / 'windows' / 'plugin.exe'}", said.getvalue())
+        self.assertNotIn("Errno", said.getvalue())
+        self.assertFalse((self.repo / "dist").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

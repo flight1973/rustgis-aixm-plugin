@@ -343,8 +343,12 @@ def main() -> int:
         if args.binaries:
             binaries = args.binaries
             platforms = list(PLATFORMS)
-            # CI's Windows executable is checked as a local build is, before anything is packaged.
-            check_static_runtime(binaries / "windows" / PLATFORMS["windows"])
+            # CI's Windows executable is checked as a local build is, before anything is packaged;
+            # one that is missing is said as packaging says it.
+            windows = binaries / "windows" / PLATFORMS["windows"]
+            if not windows.is_file() or not windows.stat().st_size:
+                raise ValueError(f"missing or empty windows executable: {windows}")
+            check_static_runtime(windows)
         else:
             platform = platform_name()
             subprocess.run(
