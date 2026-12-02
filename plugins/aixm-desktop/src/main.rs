@@ -39,7 +39,10 @@ const REPLY_HELD_PER_BYTE: usize = 3;
 /// beside it ([`LIMITS`]`.planned`, at least three times the file, [`aixm::HELD_PER_BYTE`]) and
 /// the reply's JSON values (three times [`REPLY_BYTES`], 720 MiB), counted as if all were held
 /// together. (The file's bytes are dropped before the reply is made, and the read's layers as it
-/// is made, so a run holds less: 1.9 GiB at most reading a 503 MB message, as measured.)
+/// is made, so a run holds less: 1.8 GiB reading a 503 MB message of many values, and 2.6 GiB one
+/// of 599,204 designated points, as measured. The reply's JSON values take more for a small row
+/// than three times what it counts, so a message of still smaller features can pass the plan a
+/// little: 2.81 GiB for 689,343 bare designated points in 503 MB.)
 pub const PLANNED_TOTAL: usize = 2816 << 20;
 
 /// What the program reads, within [`PLANNED_TOTAL`]: files of up to 512 MB, and what is left of

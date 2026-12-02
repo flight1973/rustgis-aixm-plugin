@@ -192,14 +192,17 @@ SNAPSHOT, and that is said.
   file (up to 512 MiB), up to three times its size beside it while it is read, and the JSON
   values of the reply (up to three times the 240 MiB result). The size limit keeps a run within
   that plan, so a file past it is refused instead of running out of memory partway, for the kinds
-  of message measured. On an Apple Silicon Mac, the program peaked at 557 MiB reading a 60 MB
-  message of dense airspace coordinates (1.4 seconds) and 1.24 GiB for a 250 MB one
-  (2.9 seconds), 496 MiB for a 60 MB message of many values (1.7 seconds), and 1.9 GiB for a
-  503 MB one (12 seconds).
+  of message measured. On an Apple Silicon Mac, the program peaked at 319 MiB reading a 60 MB
+  message of dense airspace coordinates (0.6 seconds) and 856 MiB for a 250 MB one
+  (2.1 seconds), 337 MiB for a 60 MB message of many values (1.5 seconds), 1.8 GiB for a 503 MB
+  one (11 seconds), and 2.6 GiB for a 503 MB message of 599,204 designated points
+  (14 seconds). A message of still smaller features can pass the plan a little, as the reply's
+  JSON values take more for a small row than the plan counts: 689,343 bare designated points in
+  503 MB peaked at 2.81 GiB.
 - **Result.** RustGIS reads at most 256 MiB from a process plugin, so the GeoJSON returned is
   kept within 240 MB, counted at the most each position and value could take when written (the
   text itself is often half that). Past about 250 MB of AIXM, some layers usually lose rows, and
-  sooner for dense coordinates (a 250 MB message of dense airspace kept 2,266 of its 4,826
+  sooner for dense coordinates (a 250 MB message of dense airspace kept 2,412 of its 4,877
   airspaces); each says how many. Read a smaller extract, or one kind of feature, for the rest.
   Arcs and geodesics add at most 2,419,790 points, what half the result holds: past that they are
   drawn with fewer points, and the result says so, so a message of many arcs keeps its rows.
