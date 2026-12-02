@@ -2731,7 +2731,7 @@ pub struct Limits {
 impl Limits {
     /// The WebAssembly plugin's: the 64 MB RustGIS hands a plugin's `file` parameter, and
     /// [`PLANNED`] of the 512 MB it runs in. Its share of that bounds the points arcs and geodesics
-    /// add (1,048,576).
+    /// add (524,288).
     pub const WEB: Limits =
         Limits { max_file_bytes: MAX_FILE_BYTES, planned: PLANNED, max_file_is: "a plugin is handed", max_added_points: usize::MAX };
 
@@ -2790,32 +2790,39 @@ pub fn check_size(file_name: &str, len: u64, limits: &Limits) -> Result<()> {
 
 /// What a read may hold beside the file in the WebAssembly plugin ([`Limits::WEB`]). It runs in 512 MB, which also holds the file, the
 /// request it came in and the GeoJSON returned (`crate::output`). It is one total, split in
-/// sixteenths among the read's allowances (`SHARE_…`), which together never pass it.
+/// sixty-fourths among the read's allowances (`SHARE_…`), which together never pass it.
 const PLANNED: usize = 128 << 20;
 
-/// Sixteenths of [`PLANNED`]: the rows read (and those held for tables), the tables made of them,
-/// the paths of nested values, the namespaces slices are wrapped in, the coordinates written in
-/// the file, and the points arcs and geodesics add.
-const SHARE_ROWS: usize = 4;
-const SHARE_DENSE: usize = 3;
-const SHARE_PATHS: usize = 2;
+/// Sixty-fourths of [`PLANNED`]: the rows read (and those held for tables), the tables made of
+/// them, the paths of nested values, the namespace scopes kept and the slices wrapped in them, the
+/// coordinates written in the file, and the points arcs and geodesics add.
+///
+/// Rows and tables have the five and four sixteenths they had before the written positions were
+/// kept within their share. The written positions have a third of the plan, as many positions as a
+/// file of 16-byte positions has at the largest size admitted ([`WRITTEN_POSITION_BYTES`]). The
+/// rest was paths' and added points': a read keeps each path once (the Donlon sample's come to
+/// 165 KB, however often its features repeat), and the web plugin's fuel stops it near 10 MB,
+/// where the Donlon sample repeated to 9.8 MB adds 76,335 points for its arcs.
+const SHARE_ROWS: usize = 20;
+const SHARE_DENSE: usize = 16;
+const SHARE_PATHS: usize = 1;
 const SHARE_WRAP: usize = 1;
-const SHARE_WRITTEN: usize = 4;
-const SHARE_ADDED: usize = 2;
-const _: () = assert!(SHARE_ROWS + SHARE_DENSE + SHARE_PATHS + SHARE_WRAP + SHARE_WRITTEN + SHARE_ADDED == 16);
+const SHARE_WRITTEN: usize = 22;
+const SHARE_ADDED: usize = 4;
+const _: () = assert!(SHARE_ROWS + SHARE_DENSE + SHARE_PATHS + SHARE_WRAP + SHARE_WRITTEN + SHARE_ADDED == 64);
 // The written positions' share of the least a file is admitted with ([`HELD_PER_BYTE`] times it)
 // holds one position of 16 bytes for each [`WRITTEN_POSITION_BYTES`] of the file.
-const _: () = assert!(HELD_PER_BYTE * SHARE_WRITTEN * WRITTEN_POSITION_BYTES >= 16 * std::mem::size_of::<Coord>());
+const _: () = assert!(HELD_PER_BYTE * SHARE_WRITTEN * WRITTEN_POSITION_BYTES >= 64 * std::mem::size_of::<Coord>());
 
-/// `sixteenths` of `planned`.
-fn share(planned: usize, sixteenths: usize) -> usize {
-    planned / 16 * sixteenths
+/// `sixty_fourths` of `planned`.
+fn share(planned: usize, sixty_fourths: usize) -> usize {
+    planned / 64 * sixty_fourths
 }
 
 /// The points arcs and geodesics may add to a file of `len` bytes read within `planned`: one for
 /// each byte of the file, and at least [`MIN_ADDED_POINTS`], within their share of `planned` and
 /// `max_added` (what the reply can hold, [`Limits::max_added_points`]). So the limits decide it:
-/// the WebAssembly plugin's 128 MiB ([`Limits::WEB`]) allows 1,048,576 points, a native program's
+/// the WebAssembly plugin's 128 MiB ([`Limits::WEB`]) allows 524,288 points, a native program's
 /// larger plan more, up to what its reply holds.
 fn added_points(len: usize, planned: usize, max_added: usize) -> usize {
     len.max(MIN_ADDED_POINTS).min(share(planned, SHARE_ADDED) / std::mem::size_of::<Coord>()).min(max_added)
@@ -2858,10 +2865,10 @@ fn allowances(len: usize, planned: usize, dense_floor: usize, max_added: usize) 
 
 /// The fewest bytes of the file a written position is allowed for: the written positions' share
 /// of the least a file is admitted with holds one position for each of these bytes, so a file whose
-/// positions are written with eight decimals ("38.94445278 -77.45580833", as the FAA writes them)
-/// reads whole at any size [`HELD_PER_BYTE`] admits. A file of shorter positions may run out of
-/// them: the features past that are left out, and said.
-const WRITTEN_POSITION_BYTES: usize = 24;
+/// positions are written with four decimals ("52.3612 13.4912 ") or more ("38.94445278
+/// -77.45580833", as the FAA writes them) reads whole at any size [`HELD_PER_BYTE`] admits. A file
+/// of shorter positions may run out of them: the features past that are left out, and said.
+const WRITTEN_POSITION_BYTES: usize = 16;
 
 /// The largest file the WebAssembly plugin reads: what RustGIS hands a plugin's `file` parameter.
 pub const MAX_FILE_BYTES: usize = 64 << 20;

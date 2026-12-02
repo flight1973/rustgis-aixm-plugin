@@ -3032,11 +3032,11 @@ fn border(id: &str, list: &str) -> String {
 
 #[test]
 fn a_file_dense_with_coordinates_reads_whole_at_the_size_admitted() {
-    // Positions of WRITTEN_POSITION_BYTES (eight decimals), a GeoBorder's read twice (for the
+    // Positions of WRITTEN_POSITION_BYTES (four decimals), a GeoBorder's read twice (for the
     // borders that follow it, and for its own row) and paid for once, at the least memory a file of
     // its size is admitted with: the allowance holds them once, not twice.
     let n = 20_000;
-    let list: String = (0..n).map(|i| format!("50.{:08} 10.{:08} ", i % 10, i % 7)).collect();
+    let list: String = (0..n).map(|i| format!("50.{:04} 10.{:04} ", i % 10, i % 7)).collect();
     assert_eq!(list.len(), n as usize * WRITTEN_POSITION_BYTES);
     let bytes = message(&border("g", &list));
     let planned = bytes.len() * HELD_PER_BYTE;
@@ -3050,6 +3050,43 @@ fn a_file_dense_with_coordinates_reads_whole_at_the_size_admitted() {
     // Just past it, it is refused before it is read, with a way out.
     let e = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned - 1).unwrap_err().to_string();
     assert!(e.contains("read a smaller extract"), "{e}");
+}
+
+#[test]
+fn a_file_of_compact_coordinates_at_the_web_limits_reads_whole() {
+    // The web plugin's limits at a sixty-fourth of their size: the largest file admitted, of
+    // airspaces whose positions are written with four decimals, reads every position, as a 40 MB
+    // message does at the limits themselves.
+    let limits = Limits { max_file_bytes: MAX_FILE_BYTES / 64, planned: PLANNED / 64, ..Limits::WEB };
+    let largest = limits.planned / HELD_PER_BYTE;
+    let n = 1_000;
+    let list = |a: usize| -> String {
+        let ring: Vec<String> =
+            (0..n - 1).map(|i| format!("{:.4} {:.4}", 50.0 + (a * n + i) as f64 * 1e-4, 10.0 + (i % 50) as f64 * 1e-4)).collect();
+        format!("{} {}", ring.join(" "), ring[0])
+    };
+    let surface = |a: usize| {
+        let body = format!(
+            r#"<aixm:name>A{a}</aixm:name><aixm:geometryComponent><aixm:AirspaceGeometryComponent gml:id="c"><aixm:operation>BASE</aixm:operation><aixm:operationSequence>1</aixm:operationSequence><aixm:theAirspaceVolume><aixm:AirspaceVolume gml:id="v"><aixm:horizontalProjection><aixm:Surface srsName="urn:ogc:def:crs:EPSG::4326" gml:id="s"><gml:patches><gml:PolygonPatch><gml:exterior><gml:LinearRing><gml:posList>{}</gml:posList></gml:LinearRing></gml:exterior></gml:PolygonPatch></gml:patches></aixm:Surface></aixm:horizontalProjection></aixm:AirspaceVolume></aixm:theAirspaceVolume></aixm:AirspaceGeometryComponent></aixm:geometryComponent>"#,
+            list(a)
+        );
+        feature("Airspace", &format!("a{a}"), &[slice("Airspace", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)])
+    };
+    let mut members = String::new();
+    let mut count = 0;
+    while message(&(members.clone() + &surface(count))).len() <= largest {
+        members.push_str(&surface(count));
+        count += 1;
+    }
+    let bytes = message(&members);
+    assert!(bytes.len() > largest - 2 * surface(0).len() && bytes.len() <= largest, "{} of {largest}", bytes.len());
+    // Mostly positions of about 16 bytes, more than the written positions' share held at 24.
+    assert!(count * n > share(limits.planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() * 16 / 24);
+    let out = read_limited("t.xml", &bytes, &at("2026-01-15"), &limits).unwrap();
+    let ds = layer(&out, "t Airspace");
+    assert_eq!(ds.features.len(), count);
+    assert!(ds.features.iter().all(|f| f.geometry.as_ref().is_some_and(|g| ring(g).len() == n)));
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
 }
 
 #[test]
@@ -3167,11 +3204,11 @@ fn a_file_past_the_limits_given_is_refused_before_it_is_read_and_says_them() {
 
 #[test]
 fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
-    // The WebAssembly plugin's are what they were (a file's size, from 1,000,000 to 4,000,000,
-    // within 2/16 of its 128 MiB at 16 bytes a point): 1,048,576 at most, whatever the file's size.
+    // The WebAssembly plugin's are a file's size, at least 1,000,000, within 4/64 of its 128 MiB
+    // at 16 bytes a point: 524,288 at most, whatever the file's size.
     let (web, all) = (Limits::WEB.planned, Limits::WEB.max_added_points);
     for len in [0, 10 << 20, 64 << 20] {
-        assert_eq!(added_points(len, web, all), len.clamp(1_000_000, 4_000_000).min(1_048_576), "{len}");
+        assert_eq!(added_points(len, web, all), 524_288, "{len}");
     }
     // A native program's larger plan allows more: one for each byte of a large file, past the
     // web plugin's (and past the 4,000,000 it once allowed any read).
@@ -3182,9 +3219,9 @@ fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
     // Within what the reply holds, when the limits say it.
     let reply = crate::output::added_points_within(240 << 20);
     assert_eq!(added_points(300 << 20, desktop, reply), reply);
-    assert_eq!(added_points(6 << 20, web, reply), 1_048_576);
+    assert_eq!(added_points(6 << 20, web, reply), 524_288);
     // And a plan too small for the least still bounds it.
-    assert_eq!(added_points(64 << 20, 16 << 10, all), (16 << 10) / 16 * 2 / 16);
+    assert_eq!(added_points(64 << 20, 16 << 10, all), (16 << 10) / 64 * 4 / 16);
 }
 
 #[test]
