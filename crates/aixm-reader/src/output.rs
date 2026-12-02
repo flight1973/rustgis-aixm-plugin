@@ -306,10 +306,11 @@ mod tests {
     #[test]
     fn small_rows_are_counted_with_the_maps_their_values_are_kept_in() {
         // Three maps a row with a shape (the feature, its geometry, its properties): 1,896 bytes as
-        // the docs say. Rows of a point and two values each are kept only as many as the memory
-        // set aside for the values (REPLY_HELD_PER_BYTE times the budget) holds their maps, and the
-        // rest are said.
-        assert_eq!(3 * MAP_BYTES, 1896);
+        // the docs say with serde_json's values as built now, counted from the sizes of a key and a
+        // value whatever they are. Rows of a point and two values each are kept only as many as the
+        // memory set aside for the values (REPLY_HELD_PER_BYTE times the budget) holds their maps,
+        // and the rest are said.
+        assert_eq!(3 * MAP_BYTES, 3 * (11 * (std::mem::size_of::<String>() + std::mem::size_of::<Json>()) + 16));
         let budget = 1 << 20;
         let out = tool_output_within(vec![(dataset("t DesignatedPoint", 10_000), ReadReport::default())], budget);
         let kept = out["layers"][0]["geojson"]["features"].as_array().map_or(0, Vec::len);
