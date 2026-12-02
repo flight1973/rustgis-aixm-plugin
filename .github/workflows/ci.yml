@@ -143,7 +143,18 @@ jobs:
       - name: Packaging tests
         run: python -m unittest discover -s plugins/aixm-desktop/tests -p "test_*.py"
       - name: Build native executable
+        if: matrix.platform != 'windows'
         run: cargo build --release --locked -p aixm-desktop
+      # RUSTFLAGS, when set, replaces .cargo/config.toml's flags: the static C runtime is passed here
+      # too, so plugin.exe never needs the Visual C++ Redistributable, and the check below fails if
+      # it does.
+      - name: Build native executable with the static C runtime
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static" cargo build --release --locked -p aixm-desktop
+      - name: Check plugin.exe doesn't need the Visual C++ Redistributable
+        if: matrix.platform == 'windows'
+        run: python plugins/aixm-desktop/scripts/static_runtime.py target/release/plugin.exe
       - name: Stage executable
         shell: bash
         run: |

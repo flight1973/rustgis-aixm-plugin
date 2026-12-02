@@ -1,4 +1,6 @@
 # AIXM (Desktop) on Windows links the C runtime statically, so plugin.exe runs on a computer
-# without the Visual C++ Redistributable (vcruntime140.dll). RUSTFLAGS, when set, replaces this.
+# without the Visual C++ Redistributable (vcruntime140.dll). RUSTFLAGS, when set, replaces this:
+# CI's Windows build passes the flag itself and fails if plugin.exe imports vcruntime or msvcp
+# (plugins/aixm-desktop/scripts/static_runtime.py).
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
