@@ -3578,3 +3578,99 @@ fn a_table_is_made_from_a_nearly_full_pool_when_its_rows_fit() {
     assert_eq!(value(ds, 0, "remark"), Value::Text(remark));
     assert!(!notes.iter().any(|m| m.contains("t DesignatedPoint") && m.contains("making the table")), "{notes:?}");
 }
+
+/// A feature's properties at the date, parsed from a time slice of `kind` holding `body`, read
+/// with `pool` into `layers` as the read does, its nested paths kept in `paths`; whether it had
+/// something to draw.
+fn read_into(kind: &str, body: &str, pool: &Pool, paths: &SharedPaths, shapes: &mut Shapes, layers: &mut Layers) -> bool {
+    let text = format!(r#"<m {NS}><aixm:{kind}TimeSlice gml:id="s">{body}</aixm:{kind}TimeSlice></m>"#);
+    let doc = roxmltree::Document::parse_with_options(&text, options()).unwrap();
+    let props = own(elements(doc.root_element()).next().unwrap());
+    let mut row = Row::default();
+    row.pool = Some(pool.clone());
+    row.interned = std::rc::Rc::clone(paths);
+    row.set("identifier", "x".into());
+    match kind {
+        "Airspace" => airspace(&props, &mut row, shapes, &mut ShapeNotes::default(), layers, kind, 0, false),
+        "VerticalStructure" => vertical_structure(&props, &mut row, shapes, layers, kind, 0, false),
+        _ => feature_rows(&props, &mut row, shapes, layers, kind, 0, false),
+    }
+}
+
+/// What the nested paths kept hold in the pool, as [`Row::path_id`] takes it.
+fn in_paths(paths: &SharedPaths) -> usize {
+    paths.borrow().list.iter().map(|at| 2 * at.iter().map(|(n, _)| n.len() + VALUE_OVERHEAD).sum::<usize>() + 4 * VALUE_OVERHEAD).sum()
+}
+
+#[test]
+fn a_geometry_left_out_gives_back_what_its_shape_took() {
+    // A feature of each way its rows are made, of a kind past the layers allowed: its rows and
+    // their geometries are left out, and the pool is as it was before it was read. With room for
+    // its layer, the geometry is kept and holds its positions.
+    let curve = r#"<aixm:Curve srsName="urn:ogc:def:crs:EPSG::4326" gml:id="c"><gml:segments><gml:LineStringSegment><gml:posList>50 10 50 11 51 11</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve>"#;
+    let surface = r#"<aixm:Surface srsName="urn:ogc:def:crs:EPSG::4326" gml:id="s"><gml:patches><gml:PolygonPatch><gml:exterior><gml:LinearRing><gml:posList>50 10 50 11 51 11 50 10</gml:posList></gml:LinearRing></gml:exterior></gml:PolygonPatch></gml:patches></aixm:Surface>"#;
+    let cases = [
+        ("Runway", format!("<aixm:centreline>{curve}</aixm:centreline>")),
+        (
+            "RunwayDirectionLightSystem",
+            format!(
+                r#"<aixm:element><aixm:GroundLightingElement gml:id="e"><aixm:extent>{curve}</aixm:extent></aixm:GroundLightingElement></aixm:element>"#
+            ),
+        ),
+        (
+            "VerticalStructure",
+            format!(
+                r#"<aixm:part><aixm:VerticalStructurePart gml:id="q"><aixm:horizontalProjection_linearExtent>{curve}</aixm:horizontalProjection_linearExtent></aixm:VerticalStructurePart></aixm:part>"#
+            ),
+        ),
+        (
+            "Airspace",
+            format!(
+                r#"<aixm:geometryComponent><aixm:AirspaceGeometryComponent gml:id="g"><aixm:operation>BASE</aixm:operation><aixm:theAirspaceVolume><aixm:AirspaceVolume gml:id="v"><aixm:horizontalProjection>{surface}</aixm:horizontalProjection></aixm:AirspaceVolume></aixm:theAirspaceVolume></aixm:AirspaceGeometryComponent></aixm:geometryComponent>"#
+            ),
+        ),
+    ];
+    let paths = |pool: &Pool| std::rc::Rc::new(std::cell::RefCell::new(Paths { pool: pool.clone(), ..Paths::default() }));
+    for (kind, body) in cases {
+        let pool = Pool::new(1 << 20);
+        let mut shapes = Shapes { budget: 1_000, pool: pool.clone(), ..Shapes::default() };
+        let mut layers = Layers { pool: pool.clone(), ..Layers::default() };
+        for i in 0..MAX_LAYERS {
+            layers.index_of(&format!("K{i}"), "");
+        }
+        let before = pool.left();
+        let kept = paths(&pool);
+        assert!(read_into(kind, &body, &pool, &kept, &mut shapes, &mut layers), "{kind}");
+        assert_eq!(layers.over.len(), 1, "{kind}");
+        // The nested paths its values were met under are kept for the read, kept or not.
+        assert_eq!(pool.left(), before - in_paths(&kept), "{kind}");
+        let before = pool.left();
+        // With room for its layer, it is kept with its geometry, which holds its positions.
+        let mut shapes = Shapes { budget: 1_000, pool: pool.clone(), ..Shapes::default() };
+        let mut layers = Layers { pool: pool.clone(), ..Layers::default() };
+        assert!(read_into(kind, &body, &pool, &kept, &mut shapes, &mut layers), "{kind}");
+        let rows: usize = layers.list.iter().map(|l| l.held).sum();
+        assert!(layers.list.iter().all(|l| !l.rows.is_empty() && l.rows.iter().all(|r| r.0.is_some())), "{kind}");
+        assert!(before - pool.left() > rows, "{kind}: its positions are held beside its row");
+    }
+}
+
+#[test]
+fn a_record_family_whose_row_cant_be_copied_gives_back_its_shapes() {
+    // A record of a point and a line, its row holding a long value: the line's family is a copy of
+    // the record's row, which the pool can't hold, so that row is left out with its line, and only
+    // the point's position stays held.
+    let long = "C".repeat(1 << 20);
+    let body = format!(
+        r#"<aixm:element><aixm:GroundLightingElement gml:id="e"><aixm:colour>{long}</aixm:colour><aixm:location><aixm:ElevatedPoint srsName="urn:ogc:def:crs:EPSG::4326" gml:id="p"><gml:pos>52 -32</gml:pos></aixm:ElevatedPoint></aixm:location><aixm:extent><aixm:Curve srsName="urn:ogc:def:crs:EPSG::4326" gml:id="c"><gml:segments><gml:LineStringSegment><gml:posList>52 -32 53 -33</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve></aixm:extent></aixm:GroundLightingElement></aixm:element>"#
+    );
+    let pool = Pool::new(3 << 19);
+    let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths { pool: pool.clone(), ..Paths::default() }));
+    let mut shapes = Shapes { budget: 1_000, pool: pool.clone(), ..Shapes::default() };
+    let mut layers = Layers { pool: pool.clone(), ..Layers::default() };
+    assert!(read_into("RunwayDirectionLightSystem", &body, &pool, &paths, &mut shapes, &mut layers));
+    assert_eq!(layers.rows_over, 1);
+    assert_eq!(layers.list.iter().map(|l| l.rows.len()).sum::<usize>(), 1);
+    let kept: usize = layers.list.iter().map(|l| l.held).sum();
+    assert_eq!(pool.left(), (3 << 19) - kept - in_paths(&paths) - std::mem::size_of::<Coord>());
+}

@@ -836,6 +836,9 @@ struct Shapes {
     /// for again.
     pool: Pool,
     exhausted: bool,
+    /// What the shapes read hold in `pool`: their written positions and added points, less what
+    /// those not kept gave back ([`Shapes::refund`]).
+    held: usize,
     /// Whether the shape being read is read [`Shapes::quietly`].
     quiet: bool,
     /// A system the plugin doesn't read as longitude/latitude a geometry was in (not read), and how many were.
@@ -936,6 +939,20 @@ impl ShapeNotes {
     }
 }
 
+/// What reading a shape took ([`Shapes::charging`]): bytes of the pool and points of the budget of
+/// added points, given back ([`Shapes::refund`]) when its geometry isn't kept.
+#[derive(Clone, Copy, Default)]
+struct Charge {
+    bytes: usize,
+    added: usize,
+}
+
+impl Charge {
+    fn and(self, o: Charge) -> Charge {
+        Charge { bytes: self.bytes.saturating_add(o.bytes), added: self.added.saturating_add(o.added) }
+    }
+}
+
 impl Shapes {
     /// Takes up to `n` added points from the budget, each held in the pool: how many may be
     /// added.
@@ -947,8 +964,35 @@ impl Shapes {
             self.refused = true;
         }
         self.budget -= k;
-        self.pool.take(k * coord);
+        if self.pool.take(k * coord) {
+            self.held += k * coord;
+        }
         k
+    }
+
+    /// What `read` takes from the pool and the budget of added points, beside what it gives.
+    fn charging<T>(&mut self, read: impl FnOnce(&mut Shapes) -> T) -> (T, Charge) {
+        let (held, budget) = (self.held, self.budget);
+        let out = read(self);
+        (out, Charge { bytes: self.held.saturating_sub(held), added: budget.saturating_sub(self.budget) })
+    }
+
+    /// A shape read for a row, and what it holds: given back ([`Shapes::refund`]) if the row or the
+    /// geometry isn't kept. One that can't be read gives back at once what reading it took.
+    fn charged(&mut self, g: Node, notes: &mut ShapeNotes) -> (Option<Geometry>, Charge) {
+        let (geom, charge) = self.charging(|s| s.shape(g, notes));
+        if geom.is_none() {
+            self.refund(charge);
+            return (None, Charge::default());
+        }
+        (geom, charge)
+    }
+
+    /// Gives back what a geometry that isn't kept took.
+    fn refund(&mut self, c: Charge) {
+        self.pool.give(c.bytes);
+        self.held = self.held.saturating_sub(c.bytes);
+        self.budget = self.budget.saturating_add(c.added);
     }
 
     /// The system a geometry is in: its own `srsName` or its nearest ancestor's.
@@ -1019,9 +1063,13 @@ impl Shapes {
             if !v.len().is_multiple_of(dim) {
                 return None;
             }
-            if !self.quiet && !self.pool.take((v.len() / dim).saturating_mul(std::mem::size_of::<Coord>())) {
-                self.exhausted = true;
-                return None;
+            if !self.quiet {
+                let need = (v.len() / dim).saturating_mul(std::mem::size_of::<Coord>());
+                if !self.pool.take(need) {
+                    self.exhausted = true;
+                    return None;
+                }
+                self.held += need;
             }
             if dim > 2 && !v.is_empty() {
                 notes.zm = true;
@@ -3453,9 +3501,11 @@ fn between(props: &[Node], shapes: &mut Shapes) -> Option<(Option<Vec<Coord>>, S
     let (ca, cb) = (quiet(&a, shapes)?, quiet(&b, shapes)?);
     let mut notes = ShapeNotes { between: true, ..ShapeNotes::default() };
     // Drawn from them: what the ends written in place find is said with the segment.
+    // Their shapes aren't kept: what reading them took is given back.
     for end in [&a, &b] {
         if let End::Written(g) = end {
-            let _ = shapes.shape(*g, &mut notes);
+            let (_, charge) = shapes.charged(*g, &mut notes);
+            shapes.refund(charge);
         }
     }
     // The path its pathType says: a geodesic (GDS, or a great circle, GRC, which the ellipsoid's
@@ -3643,12 +3693,13 @@ fn feature_rows(
         }
         let mut first = None;
         for (name, g) in shaped {
-            let mut notes = ShapeNotes::default();
-            let geom = shapes.shape(g, &mut notes);
+            // The row first: a shape is read only for a row that is kept.
             let Some(mut r) = row.copy() else {
                 layers.rows_over += 1;
                 continue;
             };
+            let mut notes = ShapeNotes::default();
+            let (geom, charge) = shapes.charged(g, &mut notes);
             r.shape_values(g, &name);
             // A kind's shapes under different properties are different layers (an airport's
             // reference point and its boundary); a kind with one is one layer, titled by its kind.
@@ -3657,6 +3708,9 @@ fn feature_rows(
             let empty = geom.is_none() && no_positions(g);
             let bad = geom.is_none() && !empty;
             let i = layers.push(kind, &name, geom, r, Some(&notes), change);
+            if i.is_none() {
+                shapes.refund(charge);
+            }
             first = first.or(i);
             if let Some(l) = layers.at(i) {
                 l.unreadable += usize::from(bad);
@@ -3670,9 +3724,8 @@ fn feature_rows(
     }
     // A route segment with no curve: a geodesic between the points its start and end name (or
     // hold), its start and end kept as records.
-    if kind == "RouteSegment"
-        && let Some((line, notes)) = between(props, shapes)
-    {
+    let (drawn, charge) = if kind == "RouteSegment" { shapes.charging(|s| between(props, s)) } else { (None, Charge::default()) };
+    if let Some((line, notes)) = drawn {
         let in_line = if line.is_some() { written_ends(props, shapes) } else { Vec::new() };
         let mut in_records = 0;
         for p in parts.iter().chain(&unlocated) {
@@ -3681,6 +3734,9 @@ fn feature_rows(
         }
         let line = line.map(|l| vec![l]);
         let i = layers.push(kind, "curveExtent", line.map(Geometry::Line), std::mem::take(row), Some(&notes), change);
+        if i.is_none() {
+            shapes.refund(charge);
+        }
         if let Some(l) = layers.at(i) {
             l.shapes_in_records += in_records;
         }
@@ -3693,9 +3749,10 @@ fn feature_rows(
         let mut in_records = 0;
         for p in parts.iter().chain(&unlocated) {
             if matches!(local(p), "start" | "end") {
-                // Read for what it finds (its system): it isn't drawn.
+                // Read for what it finds (its system): it isn't drawn, and gives back what it took.
                 for g in nested_shapes(*p) {
-                    let _ = shapes.shape(g, &mut ShapeNotes::default());
+                    let (_, charge) = shapes.charged(g, &mut ShapeNotes::default());
+                    shapes.refund(charge);
                 }
             }
             in_records += undrawn_shapes(*p, &[]);
@@ -3735,13 +3792,14 @@ fn feature_rows(
         let mut path = vec![(local(&p).to_string(), 1)];
         r.record(p, &mut path, false);
         // The record's shapes by family, each family a row of its own (most records have one).
-        let mut by_family: BTreeMap<&'static str, (Vec<Geometry>, ShapeNotes)> = BTreeMap::new();
+        let mut by_family: BTreeMap<&'static str, (Vec<Geometry>, ShapeNotes, Charge)> = BTreeMap::new();
         for g in nested_shapes(p) {
             let mut notes = ShapeNotes::default();
-            let geom = shapes.shape(g, &mut notes);
+            let (geom, charge) = shapes.charged(g, &mut notes);
             notes.parts_lost += usize::from(geom.is_none() && !no_positions(g));
-            let (gs, n) = by_family.entry(element_family(local(&g))).or_default();
+            let (gs, n, c) = by_family.entry(element_family(local(&g))).or_default();
             n.absorb(if geom.is_some() { notes } else { notes.losses_only() });
+            *c = c.and(charge);
             gs.extend(geom);
         }
         // What the feature was is said once for it, with its first row.
@@ -3749,10 +3807,12 @@ fn feature_rows(
         // Each family's row a copy of the record's, the last the record's own.
         let families = by_family.len();
         let mut r = Some(r);
-        for (j, (label, (gs, mut notes))) in by_family.into_iter().enumerate() {
+        for (j, (label, (gs, mut notes, charge))) in by_family.into_iter().enumerate() {
             let this = if j + 1 == families { r.take() } else { r.as_ref().and_then(Row::copy) };
             let Some(this) = this else {
+                // Left out with its shapes, which give back what they took.
                 layers.rows_over += 1;
+                shapes.refund(charge);
                 continue;
             };
             // None drawn: the row is said to be without a shape, not its shapes one by one.
@@ -3762,6 +3822,9 @@ fn feature_rows(
                 notes.parts_lost = 0;
             }
             let i = layers.push(kind, label, merged(gs), this, Some(&notes), change);
+            if i.is_none() {
+                shapes.refund(charge);
+            }
             if let Some(l) = layers.at(i) {
                 l.unreadable += usize::from(bad);
                 l.shapeless += usize::from(empty);
@@ -3830,12 +3893,18 @@ fn airspace(
     let drawable = components.iter().all(|(_, op, v)| matches!(op.as_str(), "BASE" | "UNION") && projection(*v).is_some());
     let mut geom = None;
     let mut unreadable = false;
+    // What its parts took: given back unless its geometry is kept.
+    let mut charge = Charge::default();
     if drawable {
         let mut parts = Vec::new();
         for (_, _, v) in &components {
-            match projection(*v).and_then(|g| shapes.shape(g, notes)) {
-                Some(g) => parts.push(g),
-                None => unreadable = true,
+            let read = projection(*v).map(|g| shapes.charged(g, notes));
+            match read {
+                Some((Some(g), c)) => {
+                    parts.push(g);
+                    charge = charge.and(c);
+                }
+                _ => unreadable = true,
             }
         }
         // Parts of different kinds (a line where a surface is meant) aren't one shape.
@@ -3846,7 +3915,11 @@ fn airspace(
             geom = merged(parts);
         }
     }
+    let kept = geom.is_some();
     let i = layers.push(kind, "", geom, std::mem::take(row), Some(notes), (temporary > 0, snapshot));
+    if !kept || i.is_none() {
+        shapes.refund(charge);
+    }
     if let Some(l) = layers.at(i) {
         if !drawable {
             l.derived += 1;
@@ -3909,6 +3982,7 @@ fn vertical_structure(
         };
         let mut notes = ShapeNotes::default();
         let mut geom = None;
+        let mut charge = Charge::default();
         let mut unreadable = 0;
         for p in elements(vp) {
             match shape_in(p) {
@@ -3917,7 +3991,7 @@ fn vertical_structure(
                         notes.extra_shapes |= !no_positions(g);
                     } else {
                         let mut own = ShapeNotes::default();
-                        geom = shapes.shape(g, &mut own);
+                        (geom, charge) = shapes.charged(g, &mut own);
                         unreadable += usize::from(geom.is_none() && !no_positions(g));
                         notes.absorb(if geom.is_some() { own } else { own.losses_only() });
                     }
@@ -3931,15 +4005,18 @@ fn vertical_structure(
         if geom.is_some() {
             notes.parts_lost += unreadable;
         }
-        rows.push((geom, r, notes, bad));
+        rows.push((geom, r, notes, bad, charge));
     }
     // A part with no shape goes with the structure's first family of parts.
     let first = rows.iter().find_map(|(g, ..)| g.as_ref().map(family)).unwrap_or("points");
-    for (k, (geom, r, notes, bad)) in rows.into_iter().enumerate() {
+    for (k, (geom, r, notes, bad, charge)) in rows.into_iter().enumerate() {
         let label = geom.as_ref().map_or(first, family);
         let change = if k == 0 { (temporary > 0, snapshot) } else { (false, false) };
         let shapeless = geom.is_none() && !bad;
         let i = layers.push(kind, label, geom, r, Some(&notes), change);
+        if i.is_none() {
+            shapes.refund(charge);
+        }
         if let Some(l) = layers.at(i) {
             l.unreadable += usize::from(bad);
             l.shapeless += usize::from(shapeless);
