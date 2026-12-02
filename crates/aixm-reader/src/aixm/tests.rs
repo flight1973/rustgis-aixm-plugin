@@ -3290,11 +3290,23 @@ fn a_read_says_what_it_is_doing_as_it_goes_and_reads_the_same() {
     let counts: Vec<&String> = said_so.iter().filter(|s| s.starts_with("Read ") && s.ends_with(" features at the date")).collect();
     assert_eq!(counts.len(), (n - 1) / PROGRESS_EVERY, "{said_so:?}");
     assert_eq!(counts.first().map(|s| s.as_str()), Some(format!("Read {PROGRESS_EVERY} of {n} features at the date").as_str()));
-    // Then, after each layer but the last, how many have their columns.
+    // Then, after each layer but the last, how many have their columns, and within a layer every
+    // PROGRESS_EVERY rows.
     let columns = said_so.iter().position(|s| s == "Making the layers' columns").unwrap();
     let layers = quiet.len();
     let made: Vec<String> = (1..layers).map(|i| format!("Made the columns of {i} of {layers} layers")).collect();
-    assert_eq!(said_so[columns + 1..], made[..], "{said_so:?}");
+    let (within, after): (Vec<&String>, Vec<&String>) =
+        said_so[columns + 1..].iter().partition(|s| s.starts_with("Making the columns of layer "));
+    assert_eq!(after.into_iter().cloned().collect::<Vec<_>>(), made, "{said_so:?}");
+    let rows = |i: usize| quiet.get(i).map_or(0, |(d, _)| d.features.len());
+    let expected: usize = (0..layers).map(|i| 2 * ((rows(i).max(1) - 1) / PROGRESS_EVERY)).sum();
+    assert!(expected > 0);
+    assert_eq!(within.len(), expected, "{said_so:?}");
+    let big = (0..layers).find(|&i| rows(i) > PROGRESS_EVERY).unwrap();
+    for doing in ["read", "made"] {
+        let line = format!("Making the columns of layer {} of {layers}: {doing} {PROGRESS_EVERY} of {} rows", big + 1, rows(big));
+        assert!(within.iter().any(|s| **s == line), "{said_so:?}");
+    }
     // A file refused before it is read says nothing.
     let mut nothing = Vec::new();
     let small = Limits { max_file_bytes: 10, ..Limits::WEB };
@@ -3333,7 +3345,13 @@ fn a_read_stopped_while_it_reads_time_slices_or_makes_columns_ends_there() {
     // Stopped at the first count of members whose time slices are read: it reads no features at
     // the date. Stopped at the first layer made: it makes no more.
     let opts = at("2026-01-15");
-    for (stop, not_after) in [("Read the time slices of ", "Reading "), ("Made the columns of ", "Made the columns of 2 ")] {
+    for (stop, not_after) in [
+        ("Read the time slices of ", "Reading "),
+        ("Made the columns of ", "Made the columns of 2 "),
+        // Within a layer's rows (the Donlon sample's sixth layer is the first of more than
+        // PROGRESS_EVERY): it makes no more of them, nor that layer.
+        ("Making the columns of layer ", "Made the columns of 6 "),
+    ] {
         let mut said_so: Vec<String> = Vec::new();
         let e = read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |s| {
             said_so.push(s.to_string());

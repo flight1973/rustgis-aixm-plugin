@@ -2757,7 +2757,8 @@ pub fn read_limited(file_name: &str, bytes: &[u8], opts: &Options, limits: &Limi
 
 /// [`read_limited`], telling `progress` what it is doing as it goes: once it has found the
 /// message's members, as it reads their time slices and then the features at the date (every
-/// 100,000 of each), and as it makes the layers' columns (after each layer). When `progress` returns false (the report couldn't be given: the run was
+/// 100,000 of each), and as it makes the layers' columns (after each layer, and every 100,000 rows
+/// within one). When `progress` returns false (the report couldn't be given: the run was
 /// canceled), the read stops there with an error.
 pub fn read_reporting(
     file_name: &str,
@@ -3980,8 +3981,18 @@ fn finish(
         let mut layer = layer;
         let repeating = path_columns(&layer.rows, paths);
         let mut column_of: HashMap<usize, Option<usize>> = HashMap::default();
+        let total = layer.rows.len();
+        // Within a large layer too, a report every PROGRESS_EVERY rows, so Cancel is looked at.
+        let mut at_row = |r: usize, doing: &str| {
+            r == 0
+                || r % PROGRESS_EVERY != 0
+                || progress(&format!("Making the columns of layer {} of {count}: {doing} {r} of {total} rows", i + 1))
+        };
         let mut rows: Vec<(Option<Geometry>, Vec<(usize, String)>)> = Vec::with_capacity(layer.rows.len());
-        for (g, mut attrs, nested) in std::mem::take(&mut layer.rows) {
+        for (r, (g, mut attrs, nested)) in std::mem::take(&mut layer.rows).into_iter().enumerate() {
+            if !at_row(r, "read") {
+                return Err(stopped());
+            }
             for (id, value) in nested {
                 let k = match column_of.get(&id) {
                     Some(k) => *k,
@@ -4041,7 +4052,10 @@ fn finish(
             rows.truncate(fit);
         }
         *dense_left -= rows.len() * per_row;
-        for (g, attrs) in rows {
+        for (r, (g, attrs)) in rows.into_iter().enumerate() {
+            if !at_row(r, "made") {
+                return Err(stopped());
+            }
             let mut row = vec![Value::Null; ds.fields.len()];
             for (k, v) in attrs {
                 if let (Some(slot), Some(f)) = (row.get_mut(k), ds.fields.get(k)) {
