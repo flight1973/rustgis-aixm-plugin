@@ -181,7 +181,7 @@ jobs:
           import json, os, subprocess, sys
           donlon = os.path.abspath("crates/aixm-reader/tests/data/donlon-aixm.xml")
           request = {"abi": 1, "kind": "tool", "id": "read-aixm", "params": {"file": donlon, "at": "2026-01-15"}, "layers": {}, "lang": "en"}
-          run = subprocess.run([os.path.abspath(sys.argv[1])], input=json.dumps(request) + "\n", capture_output=True, text=True, timeout=300, check=False)
+          run = subprocess.run([os.path.abspath(sys.argv[1])], input=json.dumps(request) + "\n", capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=300, check=False)
           lines = run.stdout.splitlines()
           reply = json.loads(lines[-1]) if lines else {}
           layers = reply.get("ok", {}).get("layers") if isinstance(reply.get("ok"), dict) else None
