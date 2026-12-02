@@ -2699,11 +2699,15 @@ const MIN_WRAP_WORK: usize = 16 << 20;
 /// What a "<m>" wrapper adds to its namespace declarations and what it wraps (`<m`, `>`, `</m>`).
 const WRAPPER: usize = "<m></m>".len();
 
+/// Bytes of copying a file of `len` bytes may take to wrap its members, or its slices.
+fn wrap_allowed(len: usize) -> usize {
+    len.saturating_mul(WRAP_WORK_PER_BYTE).max(MIN_WRAP_WORK)
+}
+
 /// Whether `copies` bytes of copying to wrap members or slices is within what a file of `len`
 /// bytes may take; an error saying so, with a way out, when it isn't.
 fn wrap_work(file_name: &str, len: usize, copies: usize, what: &str) -> Result<()> {
-    let allowed = len.saturating_mul(WRAP_WORK_PER_BYTE).max(MIN_WRAP_WORK);
-    if copies > allowed {
+    if copies > wrap_allowed(len) {
         return Err(DataError::Format(format!(
             "{file_name}: reading it copies the namespace declarations in force for each of its {what}, about {} MiB, more than {WRAP_WORK_PER_BYTE} times the file: read a smaller extract, or one that declares fewer or shorter namespaces",
             (copies >> 20).max(1)
@@ -2714,7 +2718,7 @@ fn wrap_work(file_name: &str, len: usize, copies: usize, what: &str) -> Result<(
 
 /// Why a slice's namespace scope couldn't be kept ([`scope_of`]).
 enum Unscoped {
-    /// Writing it out would pass the namespace work the file's size allows.
+    /// Writing it out would pass the copying the file's size allows for writing scopes.
     Work,
     /// Keeping it would pass the read's pool.
     Memory,
@@ -2722,8 +2726,9 @@ enum Unscoped {
 
 /// The scope (an index into `scopes`) of the namespaces in force where slice `sl` is written: the
 /// root's (0) unless its member, feature, time slice or itself declares more, when they are
-/// written out once for every slice like it (namespace work, taken from `work_left`), and kept
-/// once (held in `pool`, as is each written out while it is compared).
+/// written out once for every slice like it (copying taken from `scope_work`, which is the scopes'
+/// own: the XML parser's namespace budget isn't spent on it), and kept once (held in `pool`, as is
+/// each written out while it is compared).
 #[expect(
     clippy::too_many_arguments,
     reason = "a scope is found in the file and the member, kept in the read's scopes, and paid for in memory and work at once"
@@ -2736,7 +2741,7 @@ fn scope_of(
     scopes: &mut Vec<String>,
     ids: &mut HashMap<String, usize>,
     pool: &Pool,
-    work_left: &mut u64,
+    scope_work: &mut usize,
 ) -> std::result::Result<usize, Unscoped> {
     // The start tags between the member and the slice's first child, looked at for declarations.
     let declares = sl.ancestors().take_while(|a| a.parent_element().is_some()).any(|a| {
@@ -2766,8 +2771,8 @@ fn scope_of(
     };
     let cost =
         sl.namespaces().filter(|n| n.name() != Some("xml")).map(|n| escaped(n.uri()) + n.name().map_or(0, str::len) + 10).sum::<usize>();
-    match work_left.checked_sub(cost as u64) {
-        Some(left) => *work_left = left,
+    match scope_work.checked_sub(cost) {
+        Some(left) => *scope_work = left,
         None => return Err(Unscoped::Work),
     }
     // Held while it is written and compared: given back unless it is kept.
@@ -3062,6 +3067,10 @@ fn read_within_reporting(
     let mut scopes: Vec<String> = vec![index.namespaces.clone()];
     let mut scope_ids: HashMap<String, usize> = HashMap::default();
     let prefix = "<m".len() + index.namespaces.len() + ">".len();
+    // Writing out the scopes of slices that declare namespaces of their own is copying of its own,
+    // within what wrapping the slices may copy ([`wrap_work`]): the parser's budget is left whole for
+    // parsing.
+    let mut scope_work = wrap_allowed(text.len());
     // Features with a slice the limits left unread: what they are then can't be known.
     // (Whether the pool, rather than the work allowed, left it unread.)
     let mut withheld: HashMap<String, bool> = HashMap::default();
@@ -3098,7 +3107,7 @@ fn read_within_reporting(
                     notes.unreadable_members += 1;
                     continue;
                 };
-                let scope = match scope_of(sl, text, start, prefix, &mut scopes, &mut scope_ids, &pool, &mut work_left) {
+                let scope = match scope_of(sl, text, start, prefix, &mut scopes, &mut scope_ids, &pool, &mut scope_work) {
                     Ok(scope) => scope,
                     // Its feature is left out: what it was then may be this slice.
                     Err(why) => {

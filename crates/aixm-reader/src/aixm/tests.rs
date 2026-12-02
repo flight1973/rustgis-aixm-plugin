@@ -3515,3 +3515,29 @@ fn a_read_stopped_while_it_reads_time_slices_or_makes_columns_ends_there() {
         assert!(!said_so.iter().any(|s| s.starts_with(not_after)), "{said_so:?}");
     }
 }
+
+#[test]
+fn many_slices_under_long_local_namespaces_all_parse() {
+    // A feature declares a long namespace of its own and has many time slices: the namespaces in
+    // scope are written out for each slice, more than the parser's budget for a file this size,
+    // and less than the copying wrapping slices may do. That writing is counted on its own, so
+    // every slice is kept and the feature parses.
+    let per = 400;
+    let uri = format!("urn:example:{}", "u".repeat(37_000));
+    let slices: Vec<String> = (1..=per)
+        .map(|s| {
+            let body = if s == per { named_point("P") } else { String::new() };
+            slice("DesignatedPoint", "BASELINE", s, 0, &period("2025-01-01T00:00:00Z", None), &body)
+        })
+        .collect();
+    let members = point("p", &slices).replacen("<aixm:DesignatedPoint ", &format!(r#"<aixm:DesignatedPoint xmlns:loc="{uri}" "#), 1);
+    let bytes = message(&members);
+    let written = per as usize * (NS.len() + uri.len());
+    assert!(written as u64 > crate::xml::namespace_budget(bytes.len()), "{written} {}", bytes.len());
+    assert!(written < MIN_WRAP_WORK, "{written}");
+    let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap_or_else(|e| panic!("{e}"));
+    let ds = layer(&out, "t DesignatedPoint");
+    assert_eq!(ds.features.len(), 1);
+    assert_eq!(value(ds, 0, "name"), Value::Text("P".into()));
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+}
