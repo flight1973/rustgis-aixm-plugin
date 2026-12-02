@@ -3985,7 +3985,7 @@ fn finish(
         // Within a large layer too, a report every PROGRESS_EVERY rows, so Cancel is looked at.
         let mut at_row = |r: usize, doing: &str| {
             r == 0
-                || r % PROGRESS_EVERY != 0
+                || !r.is_multiple_of(PROGRESS_EVERY)
                 || progress(&format!("Making the columns of layer {} of {count}: {doing} {r} of {total} rows", i + 1))
         };
         let mut rows: Vec<(Option<Geometry>, Vec<(usize, String)>)> = Vec::with_capacity(layer.rows.len());
