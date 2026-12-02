@@ -40,9 +40,9 @@ const REPLY_HELD_PER_BYTE: usize = output::REPLY_HELD_PER_BYTE;
 /// the reply's JSON values (three times [`REPLY_BYTES`], 720 MiB, each row counted with its maps'
 /// share, so a result of many small rows keeps what that holds and says the rest are left out),
 /// counted as if all were held together. (The file's bytes are dropped before the reply is made,
-/// and the read's layers as it is made, so a run holds less: 1.7 GiB reading a 503 MB message of
-/// many values, and 2.0 and 2.1 GiB ones of 599,204 designated points and 689,343 bare ones,
-/// as measured.)
+/// and the read's layers as it is made, so a run holds less: 1.5 GiB reading a 503 MB message of
+/// many values, and 2.1 GiB ones of 599,204 designated points and of 689,343 bare ones, as
+/// measured.)
 pub const PLANNED_TOTAL: usize = 2816 << 20;
 
 /// What the program reads, within [`PLANNED_TOTAL`]: files of up to 512 MB, and what is left of
