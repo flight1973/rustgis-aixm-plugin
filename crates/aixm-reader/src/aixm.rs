@@ -4199,9 +4199,10 @@ fn finish(
         let fields: Vec<Field> = layer.columns.iter().zip(&types).map(|(c, t)| Field::new(c.clone(), t.ty())).collect();
         drop(types);
         let mut ds = Dataset::new(title, GeometryType::None, fields);
-        // The table holds a value for every column of every row, and their text: each row is taken
-        // from the pool as it is made, and what its values held as the layer's row given back once
-        // they are moved into it. Rows past the pool are left out, and counted.
+        // The table holds a value for every column of every row, and their text: each row takes from
+        // the pool only what it grows by, its text and slots less what its values held as the
+        // layer's row (moved into it), so a nearly full pool still makes a table that fits. Rows past
+        // the pool are left out, and counted.
         let per_row = (ds.fields.len() * std::mem::size_of::<Value>()).max(1) + DENSE_ROW_OVERHEAD;
         let mut held = layer.held;
         let count = rows.len();
@@ -4211,13 +4212,14 @@ fn finish(
             }
             // Each text value's allocation, rounded as the allocator does.
             let text: usize = attrs.iter().map(|(_, v)| v.len().next_multiple_of(16)).sum();
-            if !pool.take(per_row.saturating_add(text)) {
+            let need = per_row.saturating_add(text);
+            let freed = (text + attrs.len() * VALUE_OVERHEAD).min(held);
+            if !pool.take(need.saturating_sub(freed)) {
                 layer.dense_over += count - r;
                 break;
             }
-            let freed = (text + attrs.len() * VALUE_OVERHEAD).min(held);
             held -= freed;
-            pool.give(freed);
+            pool.give(freed.saturating_sub(need));
             let mut row = vec![Value::Null; ds.fields.len()];
             for (k, v) in attrs {
                 if let (Some(slot), Some(f)) = (row.get_mut(k), ds.fields.get(k)) {

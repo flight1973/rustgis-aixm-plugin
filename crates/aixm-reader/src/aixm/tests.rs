@@ -3541,3 +3541,40 @@ fn many_slices_under_long_local_namespaces_all_parse() {
     assert_eq!(value(ds, 0, "name"), Value::Text("P".into()));
     assert!(said(&out).is_empty(), "{:?}", said(&out));
 }
+
+#[test]
+fn a_table_is_made_from_a_nearly_full_pool_when_its_rows_fit() {
+    // A point with a long remark is read first, then lines of dense coordinates fill the pool to
+    // within what one of them takes. Making the point's table moves its values into it: it grows by
+    // a row's slots, not by the remark again, so the table is made.
+    let remark = "R".repeat(100_000);
+    let first = point(
+        "big",
+        &[slice(
+            "DesignatedPoint",
+            "BASELINE",
+            1,
+            0,
+            &period("2025-01-01T00:00:00Z", None),
+            &(named_point("BIG") + &format!("<aixm:remark>{remark}</aixm:remark>")),
+        )],
+    );
+    let list = "0 0 ".repeat(2_000);
+    let line = |i: usize| {
+        let body = format!(
+            r#"<aixm:designator>L{i}</aixm:designator><aixm:centreline><aixm:Curve srsName="urn:ogc:def:crs:EPSG::4326" gml:id="c"><gml:segments><gml:LineStringSegment><gml:posList>{list}</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve></aixm:centreline>"#
+        );
+        feature("Runway", &format!("r{i}"), &[slice("Runway", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)])
+    };
+    let members = first + &(0..100).map(line).collect::<String>();
+    let bytes = message(&members);
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), bytes.len() * HELD_PER_BYTE).unwrap();
+    let notes = said(&out);
+    // The pool did fill: not every line kept its shape.
+    let runways = layer(&out, "t Runway");
+    assert!(runways.features.iter().any(|f| f.geometry.is_none()), "{notes:?}");
+    let ds = layer(&out, "t DesignatedPoint");
+    assert_eq!(ds.features.len(), 1, "{notes:?}");
+    assert_eq!(value(ds, 0, "remark"), Value::Text(remark));
+    assert!(!notes.iter().any(|m| m.contains("t DesignatedPoint") && m.contains("making the table")), "{notes:?}");
+}
