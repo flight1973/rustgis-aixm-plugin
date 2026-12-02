@@ -439,7 +439,7 @@ fn an_arc_center_given_as_a_point_property_is_read() {
 
 #[test]
 fn an_arc_through_three_points_passes_through_them() {
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let (a, m, b) = (Coord::new(10.0, 50.0), Coord::new(10.1, 50.07), Coord::new(10.2, 50.0));
     let arc = shapes.arc_through(a, m, b, false, &mut notes);
@@ -451,7 +451,7 @@ fn an_arc_through_three_points_passes_through_them() {
 
 #[test]
 fn arcs_past_the_point_allowance_are_drawn_coarser_and_said() {
-    let mut shapes = Shapes { written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let n = shapes.pieces(50_000.0, 180.0, &mut notes);
     assert_eq!(n, 1);
@@ -599,7 +599,7 @@ fn a_structure_of_many_parts_and_values_stays_within_the_files_allowance() {
     let rows: usize = out.iter().map(|(d, _)| d.features.len()).sum();
     assert!(rows < 10_000, "{rows} rows");
     let notes = said(&out);
-    assert!(notes.iter().any(|m| m.contains("past the memory the file's size allows")), "{notes:?}");
+    assert!(notes.iter().any(|m| m.contains("the memory set aside for the read ran out holding")), "{notes:?}");
     assert!(notes.iter().any(|m| m.contains(&format!("past the first {MAX_COLUMNS} columns"))), "{notes:?}");
 }
 
@@ -851,7 +851,7 @@ fn a_long_value_copied_onto_many_rows_stays_within_the_files_allowance() {
     let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap();
     let rows = layer(&out, "t RunwayDirectionLightSystem").features.len();
     assert!(rows < 1000, "{rows} rows of a megabyte each");
-    assert!(said(&out).iter().any(|m| m.contains("past the memory the file's size allows")), "{:?}", said(&out));
+    assert!(said(&out).iter().any(|m| m.contains("the memory set aside for the read ran out holding")), "{:?}", said(&out));
 }
 
 #[test]
@@ -1209,7 +1209,7 @@ fn a_ring_whose_borders_cant_be_joined_within_the_allowance_isnt_drawn_and_says_
     let doc = roxmltree::Document::parse(&doc).unwrap();
     let boundary = doc.root_element().first_element_child().unwrap();
     let line = |pts: &[(f64, f64)]| pts.iter().map(|&(x, y)| Coord::new(x, y)).collect::<Vec<_>>();
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     shapes.add_border("a", [], line(&[(9.0, 50.0), (9.5, 50.0), (10.0, 50.0)]));
     shapes.add_border("b", [], line(&[(10.0, 50.0), (10.0, 50.5), (10.0, 51.0)]));
     // With room to look along both borders where they meet: drawn.
@@ -1394,7 +1394,7 @@ fn a_circle_past_the_point_allowance_keeps_eight_points_and_says_so() {
         r#"<r {NS}><aixm:Curve gml:id="c" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:CircleByCenterPoint numArc="1"><gml:pos>50 10</gml:pos><gml:radius uom="km">10</gml:radius></gml:CircleByCenterPoint></gml:segments></aixm:Curve></r>"#
     );
     let doc = roxmltree::Document::parse(&doc).unwrap();
-    let mut shapes = Shapes { written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let Some(Geometry::Line(l)) = shapes.shape(doc.root_element().first_element_child().unwrap(), &mut notes) else { panic!("not drawn") };
     assert_eq!(l[0].len(), 9);
@@ -1429,7 +1429,7 @@ fn an_effective_date_with_an_offset_past_a_day_is_refused() {
 
 #[test]
 fn a_rhumb_line_near_a_pole_ends_at_its_points() {
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let (a, b) = (Coord::new(0.0, 88.0), Coord::new(20.0, 88.0));
     let line = shapes.rhumb(a, b, &mut notes);
@@ -1439,7 +1439,7 @@ fn a_rhumb_line_near_a_pole_ends_at_its_points() {
 
 #[test]
 fn a_three_point_circle_past_the_allowance_keeps_eight_points_and_says_so() {
-    let mut shapes = Shapes { written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let drawn = shapes.arcs_through(&[Coord::new(10.0, 50.0), Coord::new(10.1, 50.1), Coord::new(10.2, 50.0)], "Circle", &mut notes);
     assert_eq!(drawn.len(), 9);
@@ -1527,7 +1527,7 @@ fn an_empty_arc_that_is_the_whole_line_says_nothing_of_arcs() {
 
 #[test]
 fn a_circle_given_more_than_three_positions_or_in_a_line_is_said() {
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let c = [Coord::new(10.0, 50.0), Coord::new(10.1, 50.1), Coord::new(10.2, 50.0), Coord::new(10.1, 49.9)];
     shapes.arcs_through(&c, "Circle", &mut notes);
@@ -1545,7 +1545,7 @@ fn a_circle_given_more_than_three_positions_or_in_a_line_is_said() {
 
 #[test]
 fn a_small_circle_with_points_to_spare_keeps_what_it_needs() {
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let n = shapes.pieces(0.5, 360.0, &mut notes);
     assert_eq!(n, 4);
@@ -1580,7 +1580,7 @@ fn a_patch_left_out_for_its_hole_is_counted_beside_the_holes_reason() {
 
 #[test]
 fn a_chain_of_arcs_across_180_degrees_stays_whole() {
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let c = [
         Coord::new(179.90, 10.0),
@@ -2143,16 +2143,20 @@ fn rows_past_the_tables_memory_are_left_out_and_said() {
     let rows = 400;
     let sparse = message(&(0..rows).map(|i| one(i, if i == 0 { &wide } else { "" })).collect::<String>());
     let narrow = message(&(0..rows).map(|i| one(i, "")).collect::<String>());
-    let run = |bytes: &[u8], floor| {
-        let out = read_within("t.xml", bytes, &at("2026-01-15"), floor, usize::MAX).unwrap();
+    let run = |bytes: &[u8], planned: usize| {
+        let out = read_within("t.xml", bytes, &at("2026-01-15"), planned).unwrap();
         (layer(&out, "t DesignatedPoint").features.len(), said(&out))
     };
-    // Sparse and wide: what eight times the file allows, the rest said.
-    let (kept, notes) = run(&sparse, 0);
+    // Sparse and wide, at the least memory a file of its size is admitted with: what the pool
+    // holds, the rest said.
+    let (kept, notes) = run(&sparse, sparse.len() * HELD_PER_BYTE);
     assert!(kept > 0 && kept < rows, "{kept}");
-    assert!(notes.iter().any(|m| m.contains(&format!("{} rows are left out", rows - kept))), "{notes:?}");
-    // The same within the floor, and tall and narrow without it: all kept, nothing said.
-    for (n, notes) in [run(&sparse, 1 << 30), run(&narrow, 0)] {
+    assert!(
+        notes.iter().any(|m| m.ends_with(&format!("{} rows are left out: the memory set aside for the read ran out making the table", rows - kept))),
+        "{notes:?}"
+    );
+    // The same with room, and tall and narrow at the least: all kept, nothing said.
+    for (n, notes) in [run(&sparse, usize::MAX), run(&narrow, narrow.len() * HELD_PER_BYTE)] {
         assert_eq!(n, rows);
         assert!(!notes.iter().any(|m| m.contains("left out")), "{notes:?}");
     }
@@ -2292,7 +2296,7 @@ fn a_border_not_in_the_file_spends_nothing_of_those_that_are() {
         r#"<r {NS}><gml:exterior><gml:Ring><gml:curveMember xlink:href="urn:uuid:v"/><gml:curveMember xlink:href="urn:uuid:no1"/><gml:curveMember xlink:href="urn:uuid:no2"/></gml:Ring></gml:exterior></r>"#
     );
     let doc = roxmltree::Document::parse(&doc).unwrap();
-    let mut shapes = Shapes { budget: 1000, scan_left: 1000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1000, scan_left: 1000, pool: Pool::new(1 << 30), ..Shapes::default() };
     shapes.add_border("v", [], vec![Coord::new(9.0, 50.0), Coord::new(10.0, 50.0)]);
     let mut notes = ShapeNotes::default();
     assert!(shapes.ring(doc.root_element().first_element_child().unwrap(), &mut notes).is_none());
@@ -2419,7 +2423,7 @@ fn a_ring_member_that_names_nothing_isnt_a_missing_border() {
             r#"<r {NS}><gml:exterior><gml:Ring><gml:curveMember><gml:Curve gml:id="k" srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:CircleByCenterPoint numArc="1"><gml:pos>50 10</gml:pos><gml:radius uom="km">10</gml:radius></gml:CircleByCenterPoint></gml:segments></gml:Curve></gml:curveMember>{member}</gml:Ring></gml:exterior></r>"#
         );
         let doc = roxmltree::Document::parse(&doc).unwrap();
-        let mut shapes = Shapes { budget: 1000, written_left: 1_000_000, ..Shapes::default() };
+        let mut shapes = Shapes { budget: 1000, pool: Pool::new(1 << 30), ..Shapes::default() };
         assert!(shapes.ring(doc.root_element().first_element_child().unwrap(), &mut ShapeNotes::default()).is_none());
         assert_eq!(shapes.budget, 1000);
     }
@@ -2492,9 +2496,9 @@ fn a_hole_across_180_degrees_is_inside_its_exterior() {
 #[test]
 fn a_message_past_the_memory_the_plugin_can_set_aside_is_refused_with_a_way_out() {
     let opts = at("2026-01-15");
-    let e = read_within("donlon-aixm.xml", DONLON, &opts, 0, DONLON.len()).unwrap_err().to_string();
+    let e = read_within("donlon-aixm.xml", DONLON, &opts, DONLON.len()).unwrap_err().to_string();
     assert!(e.contains("takes about") && e.contains("read a smaller extract"), "{e}");
-    assert!(read_within("donlon-aixm.xml", DONLON, &opts, 0, DONLON.len() * HELD_PER_BYTE).is_ok());
+    assert!(read_within("donlon-aixm.xml", DONLON, &opts, DONLON.len() * HELD_PER_BYTE).is_ok());
 }
 
 #[test]
@@ -2539,8 +2543,8 @@ fn a_null_past_the_column_cap_costs_nothing() {
 
 #[test]
 fn a_correction_left_out_at_the_limits_withholds_its_feature() {
-    // Each slice declares its own namespace beside the feature's many: their scopes pass what the
-    // file's size allows, after the BASELINE's fits.
+    // Each slice declares its own namespace beside the feature's many: their scopes pass the
+    // least memory a file of its size is admitted with, after the BASELINE's fits.
     let decls: String = (0..400).map(|i| format!(r#" xmlns:n{i}="urn:a-long-namespace-name-to-pay-for-{i}""#)).collect();
     let slice_in = |seq: u32, corr: u32, name: &str| {
         slice("DesignatedPoint", "BASELINE", seq, corr, &period("2025-01-01T00:00:00Z", None), &named_point(name)).replacen(
@@ -2554,17 +2558,18 @@ fn a_correction_left_out_at_the_limits_withholds_its_feature() {
     let kept = point("k", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "KEPT")]);
     let bytes = message(&(p + &kept));
     let planned = bytes.len() * HELD_PER_BYTE;
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap();
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), planned).unwrap();
     let ds = layer(&out, "t DesignatedPoint");
     let names: Vec<Value> = (0..ds.features.len()).map(|i| value(ds, i, "name")).collect();
     assert_eq!(names, [Value::Text("KEPT".into())], "{:?}", said(&out));
     assert!(
-        said(&out).iter().any(|m| m.contains("1 feature left out: a time slice of it couldn't be read within the limits")),
+        said(&out).iter().any(|m| m
+            == "1 feature left out: the memory set aside for the read ran out holding a time slice of it, or the namespaces it is written in, to parse"),
         "{:?}",
         said(&out)
     );
     // With room, the latest correction holds.
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, usize::MAX).unwrap();
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), usize::MAX).unwrap();
     let ds = layer(&out, "t DesignatedPoint");
     assert!((0..ds.features.len()).any(|i| value(ds, i, "name") == Value::Text("C11".into())), "{:?}", said(&out));
 }
@@ -2579,9 +2584,7 @@ fn a_file_of_many_small_members_reads_whole_at_the_size_admitted() {
         (0..n).map(|i| point(&format!("p{i}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, &format!("P{i}"))])).collect();
     let bytes = message(&members);
     let planned = bytes.len() * HELD_PER_BYTE;
-    let copies = 2 * n * (NS.len() + "<m></m>".len());
-    assert!(copies > share(planned, SHARE_WRAP), "counted as memory, the copies would pass it");
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap();
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), planned).unwrap();
     assert_eq!(layer(&out, "t DesignatedPoint").features.len(), n);
     assert!(said(&out).is_empty(), "{:?}", said(&out));
 }
@@ -2840,7 +2843,7 @@ fn a_three_point_arc_is_a_circle_on_the_ellipsoid() {
     let center = Coord::new(10.0, 50.0);
     let r = 150.0 * 1852.0;
     let on = |bearing: f64| crate::geo::wgs84_direct(center, bearing, r).0;
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let arc = shapes.arc_through(on(300.0), on(30.0), on(120.0), false, &mut notes);
     assert!(notes.arcs && !notes.straight_arcs);
@@ -2875,7 +2878,7 @@ fn an_arc_through_three_points_close_together_is_drawn_without_a_notice() {
     let center = Coord::new(10.0, 50.0);
     for r in [10.0, 10_000.0, 1_000_000.0] {
         let on = |bearing: f64| crate::geo::wgs84_direct(center, bearing, r).0;
-        let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+        let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
         let mut notes = ShapeNotes::default();
         let arc = shapes.arc_through(on(40.0), on(40.01), on(40.02), false, &mut notes);
         assert!(!notes.straight_arcs, "{r}");
@@ -2885,7 +2888,7 @@ fn an_arc_through_three_points_close_together_is_drawn_without_a_notice() {
     }
     // Three in a line with the middle one past the end, or a circle through three nearly in a
     // line: drawn straight, and said.
-    let mut shapes = Shapes { budget: 1_000_000, written_left: 1_000_000, ..Shapes::default() };
+    let mut shapes = Shapes { budget: 1_000_000, pool: Pool::new(1 << 30), ..Shapes::default() };
     let mut notes = ShapeNotes::default();
     let (a, b, m) = (Coord::new(10.0, 50.0), Coord::new(10.0, 50.1), Coord::new(10.0, 50.2));
     shapes.arc_through(a, m, b, false, &mut notes);
@@ -3034,21 +3037,20 @@ fn border(id: &str, list: &str) -> String {
 fn a_file_dense_with_coordinates_reads_whole_at_the_size_admitted() {
     // Positions of WRITTEN_POSITION_BYTES (four decimals), a GeoBorder's read twice (for the
     // borders that follow it, and for its own row) and paid for once, at the least memory a file of
-    // its size is admitted with: the allowance holds them once, not twice.
+    // its size is admitted with.
     let n = 20_000;
     let list: String = (0..n).map(|i| format!("50.{:04} 10.{:04} ", i % 10, i % 7)).collect();
     assert_eq!(list.len(), n as usize * WRITTEN_POSITION_BYTES);
     let bytes = message(&border("g", &list));
     let planned = bytes.len() * HELD_PER_BYTE;
-    assert!(share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() < 2 * n as usize, "paid for twice, it would run out");
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned).unwrap();
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), planned).unwrap();
     match &layer(&out, "t GeoBorder").features[0].geometry {
         Some(Geometry::Line(l)) => assert_eq!(l[0].len(), n as usize),
         other => panic!("{other:?}"),
     }
     assert!(said(&out).is_empty(), "{:?}", said(&out));
     // Just past it, it is refused before it is read, with a way out.
-    let e = read_within("t.xml", &bytes, &at("2026-01-15"), 0, planned - 1).unwrap_err().to_string();
+    let e = read_within("t.xml", &bytes, &at("2026-01-15"), planned - 1).unwrap_err().to_string();
     assert!(e.contains("read a smaller extract"), "{e}");
 }
 
@@ -3080,8 +3082,6 @@ fn a_file_of_compact_coordinates_at_the_web_limits_reads_whole() {
     }
     let bytes = message(&members);
     assert!(bytes.len() > largest - 2 * surface(0).len() && bytes.len() <= largest, "{} of {largest}", bytes.len());
-    // Mostly positions of about 16 bytes, more than the written positions' share held at 24.
-    assert!(count * n > share(limits.planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>() * 16 / 24);
     let out = read_limited("t.xml", &bytes, &at("2026-01-15"), &limits).unwrap();
     let ds = layer(&out, "t Airspace");
     assert_eq!(ds.features.len(), count);
@@ -3097,7 +3097,7 @@ fn coordinates_running_out_leave_the_features_after_out_and_say_how_many() {
     let members =
         border("first", "50 10 50 11") + &border("dense", &dense) + &border("third", "50 12 50 13") + &border("fourth", "50 14 50 15");
     let bytes = message(&members);
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, bytes.len() * HELD_PER_BYTE).unwrap();
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), bytes.len() * HELD_PER_BYTE).unwrap();
     let ds = layer(&out, "t GeoBorder");
     assert_eq!(ds.features.len(), 2);
     assert_eq!(value(ds, 0, "identifier"), Value::Text("first".into()));
@@ -3107,11 +3107,11 @@ fn coordinates_running_out_leave_the_features_after_out_and_say_how_many() {
     let notes = said(&out);
     assert!(
         notes.iter().any(|m| m
-            == "the file writes more coordinates than the plugin's memory holds: they ran out in feature 'dense', which is kept without the shapes past that point, and the 2 features after it are left out: read a smaller extract"),
+            == "the file writes more coordinates than the memory set aside for the read holds: they ran out in feature 'dense', which is kept without the shapes past that point, and the 2 features after it are left out: read a smaller extract"),
         "{notes:?}"
     );
     // With room for them, all are read and nothing is said of coordinates.
-    let out = read_within("t.xml", &bytes, &at("2026-01-15"), 0, usize::MAX).unwrap();
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), usize::MAX).unwrap();
     assert_eq!(layer(&out, "t GeoBorder").features.len(), 4);
     assert!(!said(&out).iter().any(|m| m.contains("coordinates")), "{:?}", said(&out));
 }
@@ -3204,25 +3204,15 @@ fn a_file_past_the_limits_given_is_refused_before_it_is_read_and_says_them() {
 
 #[test]
 fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
-    // The WebAssembly plugin's are a file's size, at least 1,000,000, within 4/64 of its 128 MiB
-    // at 16 bytes a point: 524,288 at most, whatever the file's size.
-    let (web, all) = (Limits::WEB.planned, Limits::WEB.max_added_points);
-    for len in [0, 10 << 20, 64 << 20] {
-        assert_eq!(added_points(len, web, all), 524_288, "{len}");
-    }
-    // A native program's larger plan allows more: one for each byte of a large file, past the
-    // web plugin's (and past the 4,000,000 it once allowed any read).
-    let desktop = HELD_PER_BYTE * (512 << 20);
-    assert_eq!(added_points(6 << 20, desktop, all), 6 << 20);
-    assert!(added_points(300 << 20, desktop, all) > 4_000_000);
-    assert!(added_points(300 << 20, desktop, all) > added_points(300 << 20, web, all));
-    // Within what the reply holds, when the limits say it.
+    // One for each byte of the file, at least 1,000,000, within what the reply holds when the
+    // limits say it; the pool bounds them as they are added.
+    let all = Limits::WEB.max_added_points;
+    assert_eq!(added_points(0, all), 1_000_000);
+    assert_eq!(added_points(10 << 20, all), 10 << 20);
     let reply = crate::output::added_points_within(240 << 20);
     assert_eq!(reply, 2_419_790, "the figure the README and AIXM (Desktop) give");
-    assert_eq!(added_points(300 << 20, desktop, reply), reply);
-    assert_eq!(added_points(6 << 20, web, reply), 524_288);
-    // And a plan too small for the least still bounds it.
-    assert_eq!(added_points(64 << 20, 16 << 10, all), (16 << 10) / 64 * 4 / 16);
+    assert_eq!(added_points(300 << 20, reply), reply);
+    assert_eq!(added_points(6 << 20, reply), reply);
 }
 
 #[test]
@@ -3242,10 +3232,19 @@ fn arcs_are_said_to_be_drawn_with_fewer_points_only_when_points_were_refused() {
 }
 
 #[test]
-fn the_allowances_together_stay_within_the_plan() {
+fn the_pool_never_holds_more_than_it_was_made_with() {
+    // Taking past what is left takes nothing; giving back never makes it more than it was.
+    let pool = Pool::new(100);
+    let shared = pool.clone();
+    assert!(pool.take(60) && !shared.take(41) && shared.left() == 40);
+    assert!(shared.take(40) && pool.left() == 0 && !pool.take(1));
+    pool.give(70);
+    shared.give(70);
+    assert_eq!(pool.left(), 100);
     // At the web plugin's limits, at a native program's (the desktop's 1,584 MiB for files of up
-    // to 512 MB), and at a plan of three times the file: every file admitted has room for a
-    // position for each WRITTEN_POSITION_BYTES of it, and the allowances never pass the plan.
+    // to 512 MB), and at a plan of three times the file: the read holds no more than the plan, and
+    // every file admitted has room for a position for each WRITTEN_POSITION_BYTES of it beside the
+    // rest of what it keeps.
     let desktop = Limits {
         max_file_bytes: 512 << 20,
         planned: 1584 << 20,
@@ -3254,11 +3253,137 @@ fn the_allowances_together_stay_within_the_plan() {
     };
     assert!(Limits::WEB.plan_holds() && desktop.plan_holds());
     for len in [0, 1, 1000, 1 << 20, 10 << 20, 64 << 20, 512 << 20] {
-        let planned = len * HELD_PER_BYTE;
-        let a = allowances(len, planned, MIN_ROW_BYTES * 4, usize::MAX);
-        assert!(a.written >= len / WRITTEN_POSITION_BYTES && a.bytes() <= planned, "{len}");
-        assert!(Limits { max_file_bytes: len, planned, ..desktop }.plan_holds(), "{len}");
+        assert!(Limits { max_file_bytes: len, planned: len * HELD_PER_BYTE, ..desktop }.plan_holds(), "{len}");
     }
+}
+
+/// The web plugin's limits at a sixty-fourth of their size: a 2 MiB plan.
+fn web_at_a_sixty_fourth() -> Limits {
+    Limits { max_file_bytes: MAX_FILE_BYTES / 64, planned: PLANNED / 64, ..Limits::WEB }
+}
+
+#[test]
+fn a_file_of_many_distinct_nested_paths_reads_whole() {
+    // Every feature's extension holds a property of its own long name: each path is new, and they
+    // come to more than a sixty-fourth of the plan (2 MiB of path text at the web plugin's limits,
+    // here 32 KiB of a 2 MiB plan), which a fixed share for paths held. In the shared pool, they fit.
+    let n = 100;
+    let long = "a".repeat(72);
+    let members: String = (0..n)
+        .map(|i| {
+            let body = format!(
+                r#"{}<aixm:extension><x:PointExtension xmlns:x="urn:x" gml:id="e{i}"><x:property{long}{i:03}><x:value{long}{i:03}>V{i}</x:value{long}{i:03}></x:property{long}{i:03}></x:PointExtension></aixm:extension>"#,
+                named_point(&format!("P{i}"))
+            );
+            point(&format!("p{i}"), &[slice("DesignatedPoint", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)])
+        })
+        .collect();
+    let bytes = message(&members);
+    let limits = web_at_a_sixty_fourth();
+    assert!(bytes.len() * HELD_PER_BYTE <= limits.planned, "{}", bytes.len());
+    // What the paths hold, as the read charges them: more than a sixty-fourth of the plan.
+    let path_bytes: usize = (0..n)
+        .map(|i| {
+            let steps = [format!("property{long}{i:03}"), format!("value{long}{i:03}")];
+            2 * steps.iter().map(|s| s.len() + VALUE_OVERHEAD).sum::<usize>() + 4 * VALUE_OVERHEAD
+        })
+        .sum();
+    assert!(path_bytes > limits.planned / 64, "{path_bytes}");
+    let out = read_limited("t.xml", &bytes, &at("2026-01-15"), &limits).unwrap();
+    let ds = layer(&out, "t DesignatedPoint");
+    assert_eq!(ds.features.len(), n);
+    for i in [0, n / 2, n - 1] {
+        let field = ds.fields.iter().find(|f| f.name.contains(&format!("value{long}{i:03}"))).map(|f| f.name.clone()).unwrap();
+        let row = (0..n).find(|&r| value(ds, r, "name") == Value::Text(format!("P{i}"))).unwrap();
+        assert_eq!(value(ds, row, &field), Value::Text(format!("V{i}")));
+    }
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+}
+
+#[test]
+fn members_each_declaring_their_own_namespaces_read_whole() {
+    // Each member's feature declares namespaces of its own: each slice's scope is kept for the
+    // whole read, and together they come to more than a sixty-fourth of the plan, which a fixed
+    // share for them and the slices wrapped in them held. In the shared pool, every feature reads.
+    let n = 300;
+    let members: String = (0..n)
+        .map(|i| {
+            let decls: String = (0..8).map(|k| format!(r#" xmlns:n{k}="urn:example:member-{i}-namespace-{k}""#)).collect();
+            point(&format!("p{i}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, &format!("P{i}"))]).replacen(
+                "<aixm:DesignatedPoint ",
+                &format!("<aixm:DesignatedPoint{decls} "),
+                1,
+            )
+        })
+        .collect();
+    let bytes = message(&members);
+    let limits = web_at_a_sixty_fourth();
+    assert!(bytes.len() * HELD_PER_BYTE <= limits.planned, "{}", bytes.len());
+    // Each scope is the root's declarations and the member's, kept twice.
+    assert!(n * 2 * (NS.len() + 8 * 40) > limits.planned / 64);
+    let out = read_limited("t.xml", &bytes, &at("2026-01-15"), &limits).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features.len(), n);
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+}
+
+#[test]
+fn a_root_declaring_more_than_its_small_members_hold_reads_whole() {
+    // The root declares namespaces of long names, several times what each small member holds, and
+    // each member and slice is parsed in a copy of them: more copying than four times the file (and
+    // the 16 MiB a file was allowed whatever its size), counted from the members and slices, so the
+    // file reads whole.
+    let decls: String = (0..40)
+        .map(|k| format!(r#" xmlns:r{k}="urn:example:a-root-namespace-with-a-long-name-of-its-own-{k:03}-{}""#, "x".repeat(40)))
+        .collect();
+    let n = 4_000;
+    let members: String =
+        (0..n).map(|i| point(&format!("p{i}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, &format!("P{i}"))])).collect();
+    let bytes = message(&members);
+    let bytes = String::from_utf8(bytes).unwrap().replacen(NS, &format!("{NS}{decls}"), 1).into_bytes();
+    let member = members.len() / n;
+    assert!(decls.len() > 3 * member, "{} {member}", decls.len());
+    let copies = n * (NS.len() + decls.len() + 7);
+    assert!(copies > (16 << 20).max(4 * bytes.len()), "{copies}");
+    let out = read("t.xml", &bytes, &at("2026-01-15")).unwrap();
+    assert_eq!(layer(&out, "t DesignatedPoint").features.len(), n);
+    assert!(said(&out).is_empty(), "{:?}", said(&out));
+    // A root whose declarations, copied for every member, would pass what the file's size allows is
+    // refused before it is read, with a way out.
+    let huge = format!(r#" xmlns:big="urn:{}""#, "y".repeat(400_000));
+    let few: String = (0..200).map(|i| point(&format!("p{i}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")])).collect();
+    let hostile = String::from_utf8(message(&few)).unwrap().replacen(NS, &format!("{NS}{huge}"), 1).into_bytes();
+    let e = read("t.xml", &hostile, &at("2026-01-15")).unwrap_err().to_string();
+    assert!(
+        e.contains("copies the namespace declarations in force for each of its 200 members")
+            && e.contains("declares fewer or shorter namespaces"),
+        "{e}"
+    );
+}
+
+#[test]
+fn running_out_of_the_pool_keeps_what_was_read_and_says_which_kind_ran_out() {
+    // A long value on every one of many records, each a row: at the least memory a file of its size
+    // is admitted with, the rows run out the pool. Those read first are kept, and the rest counted
+    // as rows the memory ran out holding.
+    let long = "N".repeat(20_000);
+    let light = r#"<aixm:element><aixm:GroundLightingElement gml:id="e"><aixm:location><aixm:ElevatedPoint srsName="urn:ogc:def:crs:EPSG::4326" gml:id="p"><gml:pos>52 -32</gml:pos></aixm:ElevatedPoint></aixm:location></aixm:GroundLightingElement></aixm:element>"#;
+    let body = format!("<aixm:remark>{long}</aixm:remark>{}", light.repeat(200));
+    let bytes = message(&feature(
+        "RunwayDirectionLightSystem",
+        "l",
+        &[slice("RunwayDirectionLightSystem", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)],
+    ));
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), bytes.len() * HELD_PER_BYTE).unwrap();
+    let ds = layer(&out, "t RunwayDirectionLightSystem");
+    let kept = ds.features.len();
+    assert!(kept > 0 && kept < 200, "{kept}");
+    assert!((0..kept).all(|r| value(ds, r, "remark") == Value::Text(long.clone())));
+    let left_out = 200 - kept;
+    assert!(
+        said(&out).iter().any(|m| m == &format!("{left_out} rows left out: the memory set aside for the read ran out holding rows")),
+        "{:?}",
+        said(&out)
+    );
 }
 
 #[test]

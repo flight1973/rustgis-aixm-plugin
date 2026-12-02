@@ -22,7 +22,7 @@
 //! `GeodesicString`, `Geodesic`, `LineStringSegment`, `Arc`, `ArcString`, `Circle`,
 //! `ArcByCenterPoint` and `CircleByCenterPoint` segments, and surfaces of polygon patches. Arcs are
 //! drawn as points along them on the WGS 84 ellipsoid, to within a meter of the curve (coarser, and
-//! said, past 3,600 points on one or the points the file's size allows), an arc through three
+//! said, past 3,600 points on one or the points the read may add), an arc through three
 //! positions on the circle about the point equally far from them on the ellipsoid; a geodesic edge
 //! longer than 10 km is drawn as points along the geodesic. `ArcByCenterPoint` angles follow the
 //! AIXM coding guidance: in a latitude-first system (`urn:ogc:def:crs:EPSG::4326`) bearings
@@ -48,8 +48,10 @@
 //!
 //! A read takes up to about three times the message's size in memory beside it; one past what the plugin
 //! can set aside then ([`PLANNED`]) is refused before it is read, saying so. What it holds is one
-//! total, split among its allowances (rows, tables, paths, wrapped namespaces, the coordinates
-//! written in the file and the points added to them), so together they stay within it.
+//! shared pool of that size ([`Pool`]): rows, tables, paths, namespace scopes and wrapped slices,
+//! the coordinates written in the file and the points added to them each take from it as they are
+//! kept and give back what they let go, so together they stay within it and none runs out while
+//! another leaves room unused.
 //!
 //! The file is hostile: no DTD is read, members are parsed one at a time within the node and
 //! namespace limits every XML reader has, a shape reads only its own positions and a surface only
@@ -89,8 +91,8 @@ const MAX_ARC_POINTS: usize = 3600;
 const GEODESIC_STEP_M: f64 = 10_000.0;
 /// Most points one geodesic edge is drawn with.
 const MAX_GEODESIC_POINTS: usize = 1000;
-/// Points arcs and geodesics may add whatever the file's size, within their share of what the
-/// read may hold ([`added_points`]).
+/// Points arcs and geodesics may add whatever the file's size ([`added_points`]), as long as the
+/// read's pool ([`Pool`]) has room for them and the reply can hold them.
 const MIN_ADDED_POINTS: usize = 1_000_000;
 /// The longest radius read, in meters: past a quarter of the Earth's circumference no airspace
 /// is drawn by its center.
@@ -822,14 +824,17 @@ struct ShapeNotes {
 /// Reads shapes, adding at most `budget` points to the file's positions.
 #[derive(Default)]
 struct Shapes {
+    /// How many points arcs and geodesics may still add ([`added_points`]), each held in `pool`.
     budget: usize,
-    /// Whether a curve was drawn with fewer points than it needed because `budget` ran out.
+    /// Whether a curve was drawn with fewer points than it needed because `budget` or the pool
+    /// ran out.
     refused: bool,
-    /// Positions written in the file that may still be read, and whether reading ran out of them
-    /// (no more shapes are read: they would pass the plugin's memory). Each written position is
-    /// paid for once, when its shape is read for its feature: a shape read again or ahead
-    /// ([`Shapes::quietly`]) isn't paid for again.
-    written_left: usize,
+    /// What the read holds: the positions written in the file and the points added to them are
+    /// held there, and whether reading ran out of room for written ones (no more shapes are read:
+    /// they would pass the plugin's memory). Each written position is paid for once, when its
+    /// shape is read for its feature: a shape read again or ahead ([`Shapes::quietly`]) isn't paid
+    /// for again.
+    pool: Pool,
     exhausted: bool,
     /// Whether the shape being read is read [`Shapes::quietly`].
     quiet: bool,
@@ -932,14 +937,17 @@ impl ShapeNotes {
 }
 
 impl Shapes {
-    /// Takes up to `n` added points from the budget: how many may be added.
+    /// Takes up to `n` added points from the budget, each held in the pool: how many may be
+    /// added.
     fn take(&mut self, n: usize, notes: &mut ShapeNotes) -> usize {
-        let k = n.min(self.budget);
+        let coord = std::mem::size_of::<Coord>();
+        let k = n.min(self.budget).min(self.pool.left() / coord);
         if k < n {
             notes.coarse = true;
             self.refused = true;
         }
         self.budget -= k;
+        self.pool.take(k * coord);
         k
     }
 
@@ -984,8 +992,7 @@ impl Shapes {
 
     /// A node's own positions (its `pos` and `posList` children, and the `pos` of a point its
     /// `pointProperty` or `pointRep` holds), in order, as lon/lat; not those of shapes nested deeper.
-    /// Each is paid for from [`Shapes::written_left`] (but on a quiet read): once that runs out,
-    /// none are read.
+    /// Each is held in [`Shapes::pool`] (but on a quiet read): once that runs out, none are read.
     fn positions(&mut self, n: Node, axes: Axes, notes: &mut ShapeNotes) -> Option<Vec<Coord>> {
         if self.exhausted {
             return None;
@@ -1012,14 +1019,9 @@ impl Shapes {
             if !v.len().is_multiple_of(dim) {
                 return None;
             }
-            if !self.quiet {
-                match self.written_left.checked_sub(v.len() / dim) {
-                    Some(left) => self.written_left = left,
-                    None => {
-                        self.exhausted = true;
-                        return None;
-                    }
-                }
+            if !self.quiet && !self.pool.take((v.len() / dim).saturating_mul(std::mem::size_of::<Coord>())) {
+                self.exhausted = true;
+                return None;
             }
             if dim > 2 && !v.is_empty() {
                 notes.zm = true;
@@ -1499,7 +1501,7 @@ impl Shapes {
         };
         // Its points are paid for as a curve's added points are; one that can't be takes none.
         let n = part.len();
-        if self.budget < n {
+        if self.budget < n || self.pool.left() / std::mem::size_of::<Coord>() < n {
             return Err(Unfollowed::Allowance);
         }
         self.take(n, notes);
@@ -1934,8 +1936,12 @@ struct Layer {
     named: HashMap<String, usize>,
     /// Its rows: their shape, their simple values by column number, their nested ones by path.
     rows: Vec<(Option<Geometry>, Vec<(usize, String)>, Nested)>,
-    /// Values not kept: past the memory the file's size allows.
+    /// What its rows hold in the read's pool: given back as its table is made.
+    held: usize,
+    /// Values not kept: past the memory set aside for the read.
     over_bytes: usize,
+    /// Values in records not kept: their paths would pass the memory set aside for the read.
+    paths_over: usize,
     /// Values of properties past the column cap, or nested past [`MAX_PATH`].
     capped: usize,
     /// Column names cut to [`MAX_NAME`] characters, and the names they were given.
@@ -1973,7 +1979,7 @@ struct Layer {
     zero_arcs: usize,
     /// Route segments with no curve and a `pathType` the plugin doesn't draw.
     path_unread: usize,
-    /// Rows left out: the table they'd make passes the memory the file's size allows.
+    /// Rows left out: the table they'd make passes the memory set aside for the read.
     dense_over: usize,
     /// Records holding no shape beside records of the same property that do: rows of their own.
     unlocated: usize,
@@ -2076,9 +2082,8 @@ type Path = Vec<(String, usize)>;
 struct Paths {
     ids: HashMap<Path, usize>,
     list: Vec<Path>,
-    /// The bytes the paths hold, and the most they may: one allowance for the whole read.
-    bytes: usize,
-    limit: usize,
+    /// Where the paths are held: the read's pool.
+    pool: Pool,
 }
 
 /// The paths of a read, shared by its rows.
@@ -2104,11 +2109,13 @@ struct Row {
     /// Values of names past [`MAX_COLUMNS`], or nested past [`MAX_PATH`], not kept.
     capped: usize,
     /// The bytes its values and their names and paths hold, and the most they may (none until
-    /// set: a row being read stops keeping values past what the file's size allows).
+    /// set: a row being read stops keeping values past what the read's pool has left).
     bytes: usize,
     limit: Option<usize>,
-    /// Values not kept: past the memory the file's size allows.
+    /// Values not kept: past the memory set aside for the read.
     over_bytes: usize,
+    /// Values in records not kept: their paths would pass the memory set aside for the read.
+    paths_over: usize,
     /// What each `gml:id` in the file names: its feature's identifier (`None`, several features').
     links: Links,
     /// Local references (`#id`) that name no feature's `gml:id`, kept as written.
@@ -2146,7 +2153,7 @@ impl Row {
     }
 
     /// The number of a path, kept once for the read: a path met for the first time is paid for in
-    /// bytes, so the paths together can't outgrow what the file's size allows.
+    /// bytes from the read's pool, so the paths together can't outgrow it.
     fn path_id(&mut self, at: Path) -> Option<usize> {
         let shared = std::rc::Rc::clone(&self.interned);
         let Ok(mut paths) = shared.try_borrow_mut() else {
@@ -2156,14 +2163,13 @@ impl Row {
         if let Some(&id) = paths.ids.get(&at) {
             return Some(id);
         }
-        // A new path is kept twice (in the list and as its key): charged so to the read's
-        // allowance for paths, whichever row meets it first, kept or not.
+        // A new path is kept twice (in the list and as its key): held so in the read's pool,
+        // whichever row meets it first, kept or not.
         let cost = 2 * at.iter().map(|(n, _)| n.len() + VALUE_OVERHEAD).sum::<usize>() + 4 * VALUE_OVERHEAD;
-        if paths.bytes + cost > paths.limit {
-            self.over_bytes += 1;
+        if !paths.pool.take(cost) {
+            self.paths_over += 1;
             return None;
         }
-        paths.bytes += cost;
         let id = paths.list.len();
         paths.list.push(at.clone());
         paths.ids.insert(at, id);
@@ -2433,9 +2439,9 @@ fn path_column(path: &[(String, usize)], repeating: &HashSet<String>) -> String 
 #[derive(Default)]
 struct Layers {
     by_key: HashMap<(String, String), usize>,
-    /// Bytes rows may still hold: rows copied for a feature's parts or records are bounded by the
-    /// file's size, not by how many times a feature repeats them or how long its values are.
-    bytes_left: usize,
+    /// Where rows are held: the read's pool. Rows copied for a feature's parts or records are
+    /// bounded by it, not by how many times a feature repeats them or how long its values are.
+    pool: Pool,
     /// Rows left out past that.
     rows_over: usize,
     list: Vec<Layer>,
@@ -2469,7 +2475,7 @@ impl Layers {
     }
 
     /// Adds a row to the layer of `kind` and `label`, which it returns; `None` when it is left out
-    /// (counted): past the values the file's size allows, or a kind past [`MAX_LAYERS`].
+    /// (counted): past what the read's pool has left, or a kind past [`MAX_LAYERS`].
     /// `change` says whether the feature is as a TEMPDELTA has it, or a SNAPSHOT.
     fn push(
         &mut self,
@@ -2481,7 +2487,7 @@ impl Layers {
         change: (bool, bool),
     ) -> Option<usize> {
         let cells = row.weight();
-        if cells > self.bytes_left {
+        if cells > self.pool.left() {
             self.rows_over += 1;
             return None;
         }
@@ -2489,10 +2495,12 @@ impl Layers {
             self.over.insert(self.feature.clone());
             return None;
         };
-        self.bytes_left -= cells;
         let layer = self.list.get_mut(i)?;
+        self.pool.take(cells);
+        layer.held += cells;
         layer.capped += row.capped;
         layer.over_bytes += row.over_bytes;
+        layer.paths_over += row.paths_over;
         layer.unresolved += row.unresolved;
         layer.temporary += usize::from(change.0);
         layer.snapshots += usize::from(change.1);
@@ -2551,42 +2559,95 @@ fn merged(gs: Vec<Geometry>) -> Option<Geometry> {
     }))
 }
 
-/// Bytes the layers' values may hold whatever the file's size.
-const MIN_ROW_BYTES: usize = 64 << 20;
 /// What keeping one value costs besides its text: its slot, its column's or path step's slot.
 const VALUE_OVERHEAD: usize = 24;
 
-/// Bytes wrapping slices may add whatever the file's size.
-const MIN_WRAP_BYTES: usize = 16 << 20;
+/// What a read may hold beside the file ([`Limits::planned`]), shared by everything it keeps:
+/// rows (and those held for tables), the tables made of them, the paths of nested values, the
+/// namespace scopes and the slices wrapped in them, the positions written in the file and the
+/// points arcs and geodesics add. Each takes from it as it holds data and gives back what it lets
+/// go (a feature's wrapped slices once it is read, a layer's rows as its table is made), so the
+/// read never holds more than the pool was made with, and no kind runs out while room is unused.
+/// Clones share it.
+#[derive(Clone, Default)]
+struct Pool(std::rc::Rc<PoolBytes>);
 
-/// What wrapping members and slices in namespace declarations to parse them may still take: the
-/// copies parsed besides the file (`work`, each dropped once parsed, so work rather than memory:
-/// four times the file, or [`MIN_WRAP_BYTES`]), and what the scopes kept and one feature's wrapped
-/// slices hold at once (`held`, within the read's plan).
-struct Wrapping {
-    work: usize,
-    held: usize,
+#[derive(Default)]
+struct PoolBytes {
+    /// What it was made with, and what is left of it.
+    total: usize,
+    left: std::cell::Cell<usize>,
 }
 
-impl Wrapping {
-    /// Takes `cost` bytes of work, and of what is held too when `held`; false (taking nothing) past
-    /// either.
-    fn take(&mut self, cost: usize, held: bool) -> bool {
-        if cost > self.work || (held && cost > self.held) {
-            return false;
-        }
-        self.work -= cost;
-        if held {
-            self.held -= cost;
-        }
-        true
+impl Pool {
+    fn new(total: usize) -> Pool {
+        Pool(std::rc::Rc::new(PoolBytes { total, left: std::cell::Cell::new(total) }))
     }
+
+    /// What is left to take.
+    fn left(&self) -> usize {
+        self.0.left.get()
+    }
+
+    /// Takes `n` bytes; false, taking nothing, when fewer are left.
+    fn take(&self, n: usize) -> bool {
+        match self.left().checked_sub(n) {
+            Some(left) => {
+                self.0.left.set(left);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Gives back `n` bytes taken before; never more than the pool was made with.
+    fn give(&self, n: usize) {
+        self.0.left.set(self.left().saturating_add(n).min(self.0.total));
+    }
+}
+
+/// How much copying a read may do to wrap its members and time slices in namespace declarations
+/// to parse them, for each byte of the file: the copies are counted before each pass from the
+/// file's own counts ([`wrap_work`]), and a file whose copies would come to more (a root declaring
+/// namespaces far longer than its members, each copied for every one) is refused before it is
+/// read, rather than read partway.
+const WRAP_WORK_PER_BYTE: usize = 64;
+
+/// Bytes of copying any file may take to wrap its members and slices, however short.
+const MIN_WRAP_WORK: usize = 16 << 20;
+
+/// What a "<m>" wrapper adds to its namespace declarations and what it wraps (`<m`, `>`, `</m>`).
+const WRAPPER: usize = "<m></m>".len();
+
+/// Whether `copies` bytes of copying to wrap members or slices is within what a file of `len`
+/// bytes may take; an error saying so, with a way out, when it isn't.
+fn wrap_work(file_name: &str, len: usize, copies: usize, what: &str) -> Result<()> {
+    let allowed = len.saturating_mul(WRAP_WORK_PER_BYTE).max(MIN_WRAP_WORK);
+    if copies > allowed {
+        return Err(DataError::Format(format!(
+            "{file_name}: reading it copies the namespace declarations in force for each of its {what}, about {} MiB, more than {WRAP_WORK_PER_BYTE} times the file: read a smaller extract, or one that declares fewer or shorter namespaces",
+            (copies >> 20).max(1)
+        )));
+    }
+    Ok(())
+}
+
+/// Why a slice's namespace scope couldn't be kept ([`scope_of`]).
+enum Unscoped {
+    /// Writing it out would pass the namespace work the file's size allows.
+    Work,
+    /// Keeping it would pass the read's pool.
+    Memory,
 }
 
 /// The scope (an index into `scopes`) of the namespaces in force where slice `sl` is written: the
 /// root's (0) unless its member, feature, time slice or itself declares more, when they are
-/// written out once for every slice like it, and kept once. `None` when writing or keeping them
-/// would pass what `wrapping` has left.
+/// written out once for every slice like it (namespace work, taken from `work_left`), and kept
+/// once (held in `pool`, as is each written out while it is compared).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a scope is found in the file and the member, kept in the read's scopes, and paid for in memory and work at once"
+)]
 fn scope_of(
     sl: Node,
     text: &str,
@@ -2594,8 +2655,9 @@ fn scope_of(
     prefix: usize,
     scopes: &mut Vec<String>,
     ids: &mut HashMap<String, usize>,
-    wrapping: &mut Wrapping,
-) -> Option<usize> {
+    pool: &Pool,
+    work_left: &mut u64,
+) -> std::result::Result<usize, Unscoped> {
     // The start tags between the member and the slice's first child, looked at for declarations.
     let declares = sl.ancestors().take_while(|a| a.parent_element().is_some()).any(|a| {
         let r = a.range();
@@ -2607,7 +2669,7 @@ fn scope_of(
             .is_some_and(|t| t.contains("xmlns"))
     });
     if !declares {
-        return Some(0);
+        return Ok(0);
     }
     // Each in-scope namespace costs its writing; paid before it is written.
     // Charged as written: escaping can make a URI six times longer (`"` as `&quot;`).
@@ -2624,8 +2686,13 @@ fn scope_of(
     };
     let cost =
         sl.namespaces().filter(|n| n.name() != Some("xml")).map(|n| escaped(n.uri()) + n.name().map_or(0, str::len) + 10).sum::<usize>();
-    if !wrapping.take(cost, false) {
-        return None;
+    match work_left.checked_sub(cost as u64) {
+        Some(left) => *work_left = left,
+        None => return Err(Unscoped::Work),
+    }
+    // Held while it is written and compared: given back unless it is kept.
+    if !pool.take(cost) {
+        return Err(Unscoped::Memory);
     }
     let mut decls = String::with_capacity(cost);
     for n in sl.namespaces().filter(|n| n.name() != Some("xml")) {
@@ -2635,16 +2702,17 @@ fn scope_of(
             None => decls.push_str(&format!(" xmlns=\"{uri}\"")),
         }
     }
+    pool.give(cost);
     if let Some(&i) = ids.get(&decls) {
-        return Some(i);
+        return Ok(i);
     }
-    // Kept twice (in the list and as its key).
-    if !wrapping.take(2 * decls.len(), true) {
-        return None;
+    // Kept twice (in the list and as its key), for the rest of the read.
+    if !pool.take(2 * decls.len()) {
+        return Err(Unscoped::Memory);
     }
     scopes.push(decls.clone());
     ids.insert(decls, scopes.len() - 1);
-    Some(scopes.len() - 1)
+    Ok(scopes.len() - 1)
 }
 
 /// What a change replaces a property by: its name, or for an `extension`, its name and the
@@ -2678,14 +2746,20 @@ struct FileNotes {
     bad_numbers: usize,
     /// SNAPSHOT slices given a period, read at its start.
     snapshot_periods: usize,
-    /// Features left out because a change in force at the date couldn't be read.
+    /// Features left out because a change in force at the date couldn't be read: past the work
+    /// the file's size allows, or the read's pool.
     incomplete: usize,
+    incomplete_memory: usize,
     /// Time positions left empty without saying they are unknown, read as open.
     empty_dates: usize,
     /// Elements of members that aren't AIXM features.
     foreign: usize,
-    /// Slices not read: wrapping or parsing them would pass the file's limits.
+    /// Slices not read: wrapping or parsing them would pass the namespace work the file's size
+    /// allows.
     past_limits: usize,
+    /// Members and slices not read: wrapping them in their namespaces, or keeping their scopes,
+    /// would pass the read's pool.
+    past_memory: usize,
     /// The feature the written positions ran out in, and the features in force after it, left out.
     ran_out_in: Option<String>,
     past_positions: usize,
@@ -2720,32 +2794,33 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
 pub struct Limits {
     /// The largest file read; a larger one is refused before it is read.
     pub max_file_bytes: usize,
-    /// What the read may hold beside the file, split among its allowances; a file that would need
-    /// more ([`HELD_PER_BYTE`] times its size) is refused before it is read.
+    /// What the read may hold beside the file: the one pool everything it keeps takes from
+    /// ([`Pool`]); a file that would need more ([`HELD_PER_BYTE`] times its size) is refused
+    /// before it is read.
     pub planned: usize,
     /// What the largest file is, for the message refusing a larger one ("the 64 MB {this}").
     pub max_file_is: &'static str,
-    /// The most points arcs and geodesics may add, besides their share of `planned`: no more than
-    /// the reply can hold, so a file of many arcs draws them with fewer points rather than losing
-    /// rows from the reply. `usize::MAX` leaves it to the share.
+    /// The most points arcs and geodesics may add, besides what `planned` has room for: no more
+    /// than the reply can hold, so a file of many arcs draws them with fewer points rather than
+    /// losing rows from the reply. `usize::MAX` leaves it to the file's size and the pool.
     pub max_added_points: usize,
 }
 
 impl Limits {
     /// The WebAssembly plugin's: the 64 MB RustGIS hands a plugin's `file` parameter, and
-    /// [`PLANNED`] of the 512 MB it runs in. Its share of that bounds the points arcs and geodesics
-    /// add (524,288).
+    /// [`PLANNED`] of the 512 MB it runs in. Its reply is checked as it is made, so the points arcs
+    /// and geodesics add are left to the file's size and the pool.
     pub const WEB: Limits =
         Limits { max_file_bytes: MAX_FILE_BYTES, planned: PLANNED, max_file_is: "a plugin is handed", max_added_points: usize::MAX };
 
-    /// Whether the read's allowances stay within `planned` for every file these limits admit, each
-    /// such file having room for its written positions (one for each [`WRITTEN_POSITION_BYTES`]).
+    /// Whether every file these limits admit fits the plan: the read holds no more than `planned`
+    /// (its pool), and that has room for the file's written positions (one for each
+    /// [`WRITTEN_POSITION_BYTES`]) with the rest of what [`HELD_PER_BYTE`] sets aside for its rows
+    /// and values beside them, so a file of compact coordinates reads whole at any size admitted.
     pub fn plan_holds(&self) -> bool {
         let largest = self.max_file_bytes.min(self.planned / HELD_PER_BYTE);
-        (0..=64).map(|k| largest / 64 * k).chain([largest]).all(|len| {
-            let a = allowances(len, self.planned, MIN_ROW_BYTES * 4, self.max_added_points);
-            a.bytes() <= self.planned && a.written >= len / WRITTEN_POSITION_BYTES
-        })
+        let positions = largest / WRITTEN_POSITION_BYTES * std::mem::size_of::<Coord>();
+        positions.saturating_add(largest.saturating_mul(HELD_PER_BYTE - 1)) <= self.planned
     }
 }
 
@@ -2768,7 +2843,7 @@ pub fn read_reporting(
     progress: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Vec<(Dataset, ReadReport)>> {
     check_size(file_name, bytes.len() as u64, limits)?;
-    read_within_reporting(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned, limits.max_added_points, progress)
+    read_within_reporting(file_name, bytes, opts, limits.planned, limits.max_added_points, progress)
 }
 
 /// How many features are read at the date between progress reports (fewer in the tests, so they
@@ -2792,86 +2867,25 @@ pub fn check_size(file_name: &str, len: u64, limits: &Limits) -> Result<()> {
     Ok(())
 }
 
-/// What a read may hold beside the file in the WebAssembly plugin ([`Limits::WEB`]). It runs in 512 MB, which also holds the file, the
-/// request it came in and the GeoJSON returned (`crate::output`). It is one total, split in
-/// sixty-fourths among the read's allowances (`SHARE_…`), which together never pass it.
+/// What a read may hold beside the file in the WebAssembly plugin ([`Limits::WEB`]). It runs in
+/// 512 MB, which also holds the file, the request it came in and the GeoJSON returned
+/// (`crate::output`). It is one pool ([`Pool`]) everything the read keeps takes from.
 const PLANNED: usize = 128 << 20;
 
-/// Sixty-fourths of [`PLANNED`]: the rows read (and those held for tables), the tables made of
-/// them, the paths of nested values, the namespace scopes kept and the slices wrapped in them, the
-/// coordinates written in the file, and the points arcs and geodesics add.
-///
-/// Rows and tables have the five and four sixteenths they had before the written positions were
-/// kept within their share. The written positions have a third of the plan, as many positions as a
-/// file of 16-byte positions has at the largest size admitted ([`WRITTEN_POSITION_BYTES`]). The
-/// rest was paths' and added points': a read keeps each path once (the Donlon sample's come to
-/// 165 KB, however often its features repeat), and the web plugin's fuel stops it near 10 MB,
-/// where the Donlon sample repeated to 9.8 MB adds 76,335 points for its arcs.
-const SHARE_ROWS: usize = 20;
-const SHARE_DENSE: usize = 16;
-const SHARE_PATHS: usize = 1;
-const SHARE_WRAP: usize = 1;
-const SHARE_WRITTEN: usize = 22;
-const SHARE_ADDED: usize = 4;
-const _: () = assert!(SHARE_ROWS + SHARE_DENSE + SHARE_PATHS + SHARE_WRAP + SHARE_WRITTEN + SHARE_ADDED == 64);
-// The written positions' share of the least a file is admitted with ([`HELD_PER_BYTE`] times it)
-// holds one position of 16 bytes for each [`WRITTEN_POSITION_BYTES`] of the file.
-const _: () = assert!(HELD_PER_BYTE * SHARE_WRITTEN * WRITTEN_POSITION_BYTES >= 64 * std::mem::size_of::<Coord>());
-
-/// `sixty_fourths` of `planned`.
-fn share(planned: usize, sixty_fourths: usize) -> usize {
-    planned / 64 * sixty_fourths
+/// The points arcs and geodesics may add to a file of `len` bytes: one for each byte of the file,
+/// and at least [`MIN_ADDED_POINTS`], within `max_added` (what the reply can hold,
+/// [`Limits::max_added_points`]). Each is held in the read's pool as it is added, so the pool
+/// bounds them too.
+fn added_points(len: usize, max_added: usize) -> usize {
+    len.max(MIN_ADDED_POINTS).min(max_added)
 }
 
-/// The points arcs and geodesics may add to a file of `len` bytes read within `planned`: one for
-/// each byte of the file, and at least [`MIN_ADDED_POINTS`], within their share of `planned` and
-/// `max_added` (what the reply can hold, [`Limits::max_added_points`]). So the limits decide it:
-/// the WebAssembly plugin's 128 MiB ([`Limits::WEB`]) allows 524,288 points, a native program's
-/// larger plan more, up to what its reply holds.
-fn added_points(len: usize, planned: usize, max_added: usize) -> usize {
-    len.max(MIN_ADDED_POINTS).min(share(planned, SHARE_ADDED) / std::mem::size_of::<Coord>()).min(max_added)
-}
-
-/// What a read of a file of `len` bytes within `planned` may hold: bytes of rows, tables, paths
-/// and wrapped namespaces, and the positions written in the file and the points added to them.
-/// Each is within its share of `planned`, so together they never pass it.
-struct Allowances {
-    rows: usize,
-    dense: usize,
-    paths: usize,
-    wrap: usize,
-    written: usize,
-    added: usize,
-}
-
-impl Allowances {
-    /// What they come to together, in bytes.
-    fn bytes(&self) -> usize {
-        let coord = std::mem::size_of::<Coord>();
-        [self.rows, self.dense, self.paths, self.wrap, self.written.saturating_mul(coord), self.added.saturating_mul(coord)]
-            .into_iter()
-            .fold(0, usize::saturating_add)
-    }
-}
-
-/// The [`Allowances`] of a file of `len` bytes, its tables at most eight times its size or
-/// `dense_floor` bytes when that is more, and at most `max_added` points added.
-fn allowances(len: usize, planned: usize, dense_floor: usize, max_added: usize) -> Allowances {
-    Allowances {
-        rows: len.saturating_mul(4).max(MIN_ROW_BYTES).min(share(planned, SHARE_ROWS)),
-        dense: len.saturating_mul(8).max(dense_floor).min(share(planned, SHARE_DENSE)),
-        paths: len.saturating_mul(2).max(MIN_ROW_BYTES).min(share(planned, SHARE_PATHS)),
-        wrap: len.saturating_mul(4).max(MIN_WRAP_BYTES).min(share(planned, SHARE_WRAP)),
-        written: share(planned, SHARE_WRITTEN) / std::mem::size_of::<Coord>(),
-        added: added_points(len, planned, max_added),
-    }
-}
-
-/// The fewest bytes of the file a written position is allowed for: the written positions' share
-/// of the least a file is admitted with holds one position for each of these bytes, so a file whose
-/// positions are written with four decimals ("52.3612 13.4912 ") or more ("38.94445278
-/// -77.45580833", as the FAA writes them) reads whole at any size [`HELD_PER_BYTE`] admits. A file
-/// of shorter positions may run out of them: the features past that are left out, and said.
+/// The fewest bytes of the file a written position is planned for: the least a file is admitted
+/// with holds one position for each of these bytes beside what the rest of the file keeps
+/// ([`Limits::plan_holds`]), so a file whose positions are written with four decimals ("52.3612
+/// 13.4912 ") or more ("38.94445278 -77.45580833", as the FAA writes them) reads whole at any size
+/// [`HELD_PER_BYTE`] admits. A file of shorter positions may run out of room: the features past
+/// that are left out, and said.
 const WRITTEN_POSITION_BYTES: usize = 16;
 
 /// The largest file the WebAssembly plugin reads: what RustGIS hands a plugin's `file` parameter.
@@ -2886,20 +2900,17 @@ const XML_NODES: u32 = 8_000_000;
 /// times a 9.8 MB one of many values (the Donlon sample's features repeated 104 times); rounded up.
 pub const HELD_PER_BYTE: usize = 3;
 
-/// [`read_limited`] past its file's size check, its tables of at most eight times the file's size, or `dense_floor` bytes when that is
-/// more.
+/// [`read_limited`] past its file's size check, within a pool of `planned` bytes.
 #[cfg(test)]
-fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize, planned: usize) -> Result<Vec<(Dataset, ReadReport)>> {
-    read_within_reporting(file_name, bytes, opts, dense_floor, planned, usize::MAX, &mut |_| true)
+fn read_within(file_name: &str, bytes: &[u8], opts: &Options, planned: usize) -> Result<Vec<(Dataset, ReadReport)>> {
+    read_within_reporting(file_name, bytes, opts, planned, usize::MAX, &mut |_| true)
 }
 
-/// [`read_reporting`] past its file's size check, its tables of at most eight times the file's
-/// size, or `dense_floor` bytes when that is more.
+/// [`read_reporting`] past its file's size check, within a pool of `planned` bytes.
 fn read_within_reporting(
     file_name: &str,
     bytes: &[u8],
     opts: &Options,
-    dense_floor: usize,
     planned: usize,
     max_added: usize,
     progress: &mut dyn FnMut(&str) -> bool,
@@ -2926,7 +2937,7 @@ fn read_within_reporting(
         )));
     }
     let text = text.trim_start_matches('\u{feff}');
-    let allow = allowances(text.len(), planned, dense_floor, max_added);
+    let pool = Pool::new(planned);
     let stem = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("AIXM").to_string();
     let Some(at) = opts.at.filter(|t| t.is_finite()) else {
         return Err(DataError::Format(format!("{file_name}: no effective date given (an AIXM effective date is written like 2026-01-15)")));
@@ -2949,6 +2960,10 @@ fn read_within_reporting(
         return Err(stopped());
     }
     let mut work_left = crate::xml::namespace_budget(text.len());
+    // Each member is parsed in a copy of the root's declarations: that copying, counted from the
+    // file's own counts before it is done, is refused up front past what the file's size allows.
+    let member_copies = index.members.len().saturating_mul(index.namespaces.len() + WRAPPER);
+    wrap_work(file_name, text.len(), member_copies, &format!("{} members", index.members.len()))?;
     let wrap = |member: &str, out: &mut String| {
         out.clear();
         out.push_str("<m");
@@ -2966,11 +2981,10 @@ fn read_within_reporting(
     // slice has in scope besides (declared on its member, feature or itself), each written once.
     let mut scopes: Vec<String> = vec![index.namespaces.clone()];
     let mut scope_ids: HashMap<String, usize> = HashMap::default();
-    // What wrapping members and slices may add to the text parsed, whatever namespaces they declare.
-    let mut wrapping = Wrapping { work: text.len().saturating_mul(4).max(MIN_WRAP_BYTES), held: allow.wrap };
     let prefix = "<m".len() + index.namespaces.len() + ">".len();
     // Features with a slice the limits left unread: what they are then can't be known.
-    let mut withheld: HashSet<String> = HashSet::default();
+    // (Whether the pool, rather than the work allowed, left it unread.)
+    let mut withheld: HashMap<String, bool> = HashMap::default();
     for (m, &(start, end)) in index.members.iter().enumerate() {
         if m > 0 && m % PROGRESS_EVERY == 0 && !progress(&format!("Read the time slices of {m} of {} members", index.members.len())) {
             return Err(stopped());
@@ -2979,15 +2993,17 @@ fn read_within_reporting(
             notes.unreadable_members += 1;
             continue;
         };
-        // Each member is parsed in a copy of the root's declarations: paid before it is written, so
-        // a root declaring thousands can't make the copies outgrow the file. One is held at a time.
-        if !wrapping.take(index.namespaces.len() + "<m></m>".len(), false) {
-            notes.past_limits += 1;
+        // Each member is parsed in a copy of the root's declarations (counted as work above), held
+        // in the pool while it is parsed: one at a time.
+        let held = index.namespaces.len() + member.len() + WRAPPER;
+        if !pool.take(held) {
+            notes.past_memory += 1;
             continue;
         }
         let mut wrapped = String::new();
         wrap(member, &mut wrapped);
         let Ok(doc) = crate::xml::parse_within(&wrapped, options(), &mut work_left) else {
+            pool.give(held);
             notes.unreadable_members += 1;
             continue;
         };
@@ -2995,18 +3011,26 @@ fn read_within_reporting(
         for (fi, f) in features_of(doc.root_element()).into_iter().enumerate() {
             let id = identifier(f).unwrap_or_else(|| format!("#{m}.{fi}"));
             let mut slices = Vec::new();
-            let mut cut = false;
+            let mut cut = None;
             for sl in slices_of(f) {
                 let r = sl.range();
                 let Some(range) = r.start.checked_sub(prefix).zip(r.end.checked_sub(prefix)).map(|(a, b)| (start + a, start + b)) else {
                     notes.unreadable_members += 1;
                     continue;
                 };
-                let Some(scope) = scope_of(sl, text, start, prefix, &mut scopes, &mut scope_ids, &mut wrapping) else {
+                let scope = match scope_of(sl, text, start, prefix, &mut scopes, &mut scope_ids, &pool, &mut work_left) {
+                    Ok(scope) => scope,
                     // Its feature is left out: what it was then may be this slice.
-                    notes.past_limits += 1;
-                    cut = true;
-                    continue;
+                    Err(why) => {
+                        let memory = matches!(why, Unscoped::Memory);
+                        if memory {
+                            notes.past_memory += 1;
+                        } else {
+                            notes.past_limits += 1;
+                        }
+                        cut = Some(cut.unwrap_or(false) || memory);
+                        continue;
+                    }
                 };
                 slices.extend(slice_of(sl, range, scope, &mut trouble));
             }
@@ -3030,10 +3054,14 @@ fn read_within_reporting(
                 entry.curve_ids.extend(curves.filter_map(|g| g.attribute((GML, "id"))).map(|g| g.trim().to_string()));
             }
             entry.slices.extend(slices);
-            if cut {
-                withheld.insert(key.clone());
+            if let Some(memory) = cut {
+                let was = withheld.entry(key.clone()).or_default();
+                *was |= memory;
             }
         }
+        drop(doc);
+        drop(wrapped);
+        pool.give(held);
     }
     notes.unknown_interpretation = trouble.unknown;
     notes.bad_dates = trouble.dates;
@@ -3049,13 +3077,22 @@ fn read_within_reporting(
         }
     }
     let links: Links = std::rc::Rc::new(gml_links);
-    // Second pass: each feature in force at the date, from its slices.
+    // Second pass: each feature in force at the date, from its slices, each parsed in a copy of
+    // the namespaces in scope where it is written: that copying, counted from the slices kept, is
+    // refused up front past what the file's size allows.
+    let slices = features.values().map(|f| f.slices.len()).sum::<usize>();
+    let slice_copies = features
+        .values()
+        .flat_map(|f| &f.slices)
+        .map(|sl| scopes.get(sl.scope).map_or(0, String::len) + WRAPPER)
+        .fold(0, usize::saturating_add);
+    wrap_work(file_name, text.len(), slice_copies, &format!("{slices} time slices"))?;
     // The nested paths of every row, each kept once.
-    let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths { limit: allow.paths, ..Paths::default() }));
-    let mut layers = Layers { bytes_left: allow.rows, ..Layers::default() };
+    let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths { pool: pool.clone(), ..Paths::default() }));
+    let mut layers = Layers { pool: pool.clone(), ..Layers::default() };
     let mut shapes = Shapes {
-        budget: allow.added,
-        written_left: allow.written,
+        budget: added_points(text.len(), max_added),
+        pool: pool.clone(),
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
     };
@@ -3105,13 +3142,17 @@ fn read_within_reporting(
     // What the last feature's wrapped slices held: given back once they are dropped.
     let mut held_for_slices = 0;
     for (done, key) in order.iter().enumerate() {
-        wrapping.held += std::mem::take(&mut held_for_slices);
+        pool.give(std::mem::take(&mut held_for_slices));
         if done > 0 && done % PROGRESS_EVERY == 0 && !progress(&format!("Read {done} of {} features at the date", order.len())) {
             return Err(stopped());
         }
         let Some(feature) = features.get(key) else { continue };
-        if withheld.contains(key) {
-            notes.incomplete += 1;
+        if let Some(&memory) = withheld.get(key) {
+            if memory {
+                notes.incomplete_memory += 1;
+            } else {
+                notes.incomplete += 1;
+            }
             continue;
         }
         layers.feature.clone_from(key);
@@ -3155,22 +3196,29 @@ fn read_within_reporting(
         // written: the text parsed again is the slices', not their members'.
         let wanted: Vec<&Slice> = std::iter::once(&base).chain(changes.iter()).collect();
         let mut texts: Vec<String> = Vec::with_capacity(wanted.len());
+        // Each copy is held in the pool until the feature is read.
+        let mut unheld = false;
         for sl in &wanted {
             let decls = scopes.get(sl.scope).map_or("", String::as_str);
             let body = text.get(sl.range.0..sl.range.1).unwrap_or_default();
-            let extra = decls.len() + "<m></m>".len();
-            if !wrapping.take(extra, true) {
+            let held = decls.len() + body.len() + WRAPPER;
+            if !pool.take(held) {
+                unheld = true;
                 texts.push(String::new());
                 continue;
             }
-            held_for_slices += extra;
+            held_for_slices += held;
             texts.push(format!("<m{decls}>{body}</m>"));
         }
         let docs: Vec<Option<Document>> =
             texts.iter().map(|t| if t.is_empty() { None } else { crate::xml::parse_within(t, options(), &mut work_left).ok() }).collect();
         let node = |i: usize| docs.get(i).and_then(Option::as_ref).and_then(|d| elements(d.root_element()).next());
         let Some(base_node) = node(0) else {
-            notes.past_limits += 1;
+            if texts.first().is_some_and(String::is_empty) {
+                notes.past_memory += 1;
+            } else {
+                notes.past_limits += 1;
+            }
             continue;
         };
         // The state's properties, each change's replacing all values of the properties it holds:
@@ -3187,7 +3235,11 @@ fn read_within_reporting(
             }
         }
         if incomplete {
-            notes.incomplete += 1;
+            if unheld {
+                notes.incomplete_memory += 1;
+            } else {
+                notes.incomplete += 1;
+            }
             continue;
         }
         // Extensions are replaced within their own namespace (each its own key).
@@ -3205,7 +3257,7 @@ fn read_within_reporting(
             .collect();
         // A row being read keeps no more than the layers still may.
         let mut row = Row {
-            limit: Some(layers.bytes_left),
+            limit: Some(layers.pool.left()),
             interned: std::rc::Rc::clone(&paths),
             links: std::rc::Rc::clone(&links),
             ..Row::default()
@@ -3247,14 +3299,13 @@ fn read_within_reporting(
             _ => feature_rows(&props, &mut row, &mut shapes, &mut layers, kind, temporary, snapshot),
         };
         if !placed {
-            // Held until it is known whether its kind has a layer: paid for from the rows'
-            // allowance now, and given back as the row is added.
+            // Held until it is known whether its kind has a layer: taken from the pool now, and
+            // given back as the row is added.
             let w = row.weight() + layers.feature.len() + kind.len();
-            if w > layers.bytes_left {
-                layers.rows_over += 1;
-            } else {
-                layers.bytes_left -= w;
+            if layers.pool.take(w) {
                 shapeless.push((kind.to_string(), row, temporary, snapshot, layers.feature.clone(), w));
+            } else {
+                layers.rows_over += 1;
             }
         }
         // The feature they ran out in keeps the shapes read before.
@@ -3268,7 +3319,7 @@ fn read_within_reporting(
     let mut tables: HashSet<String> = HashSet::default();
     for (kind, row, temporary, snapshot, feature, w) in shapeless {
         layers.feature = feature;
-        layers.bytes_left += w;
+        layers.pool.give(w);
         let change = (temporary > 0, snapshot);
         if layers.has_kind(&kind) && !tables.contains(&kind) {
             let label = layers.list.iter().find(|l| l.kind == kind).map(|l| l.label.clone()).unwrap_or_default();
@@ -3290,10 +3341,14 @@ fn read_within_reporting(
     if !progress("Making the layers' columns") {
         return Err(stopped());
     }
+    pool.give(std::mem::take(&mut held_for_slices));
+    // The slices' scopes are no longer needed: what they held is given back for the tables.
+    let scoped: usize = scopes.iter().skip(1).map(|d| 2 * d.len()).sum();
+    drop((scopes, scope_ids));
+    pool.give(scoped);
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
-    let mut dense_left = allow.dense;
-    finish(&stem, at, layers, notes, &index, shapes.refused, &paths, &mut dense_left, progress, &stopped)
+    finish(&stem, at, layers, notes, &index, shapes.refused, &paths, &pool, progress, &stopped)
 }
 
 /// A route segment's line from the points its `start` and `end` name (their `pointChoice_…`
@@ -3566,9 +3621,9 @@ fn feature_rows(
     if parts.is_empty() {
         return false;
     }
-    // Rows copied for the records stay within what the file's size allows: checked before each
-    // copy, as a vertical structure's parts are.
-    let mut room = layers.bytes_left;
+    // Rows copied for the records stay within the read's pool: checked before each copy, as a
+    // vertical structure's parts are.
+    let mut room = layers.pool.left();
     let first_label = parts.iter().flat_map(|p| nested_shapes(*p)).next().map_or("points", |g| element_family(local(&g)));
     for p in unlocated {
         if row.weight() > room {
@@ -3751,9 +3806,9 @@ fn vertical_structure(
         return false;
     }
     let mut rows = Vec::new();
-    // Rows copied for the parts stay within what the file's size allows: checked before each copy,
-    // so a structure of many parts and many values can't outgrow it.
-    let mut room = layers.bytes_left;
+    // Rows copied for the parts stay within the read's pool: checked before each copy, so a
+    // structure of many parts and many values can't outgrow it.
+    let mut room = layers.pool.left();
     let count = parts.len();
     for (k, vp) in parts.into_iter().enumerate() {
         if row.weight() > room {
@@ -3815,7 +3870,7 @@ fn finish(
     index: &Index,
     points_refused: bool,
     paths: &Paths,
-    dense_left: &mut usize,
+    pool: &Pool,
     progress: &mut dyn FnMut(&str) -> bool,
     stopped: &dyn Fn() -> DataError,
 ) -> Result<Vec<(Dataset, ReadReport)>> {
@@ -3883,6 +3938,13 @@ fn finish(
     );
     say(
         &mut file,
+        notes.incomplete_memory,
+        "feature",
+        "features",
+        "left out: the memory set aside for the read ran out holding a time slice of it, or the namespaces it is written in, to parse",
+    );
+    say(
+        &mut file,
         notes.bad_dates,
         "time slice",
         "time slices",
@@ -3902,14 +3964,21 @@ fn finish(
         "members or time slices",
         "not read: reading them would pass the limits the file's size sets",
     );
-    say(&mut file, layers.rows_over, "row", "rows", "past the memory the file's size allows left out");
+    say(
+        &mut file,
+        notes.past_memory,
+        "member or time slice",
+        "members or time slices",
+        "not read: the memory set aside for the read ran out holding them, or their namespace declarations, to parse",
+    );
+    say(&mut file, layers.rows_over, "row", "rows", "left out: the memory set aside for the read ran out holding rows");
     if let Some(id) = &notes.ran_out_in {
         let after = match notes.past_positions {
             1 => "the 1 feature after it is left out".to_string(),
             n => format!("the {n} features after it are left out"),
         };
         file.messages.push(format!(
-            "the file writes more coordinates than the plugin's memory holds: they ran out in feature '{}', which is kept without the shapes past that point, and {after}: read a smaller extract",
+            "the file writes more coordinates than the memory set aside for the read holds: they ran out in feature '{}', which is kept without the shapes past that point, and {after}: read a smaller extract",
             quoted(bare_id(id).as_ref())
         ));
     }
@@ -4043,19 +4112,24 @@ fn finish(
             layer.columns.iter().zip(&values).map(|(c, vs)| Field::new(c.clone(), crate::model::text_type(vs.iter().copied()))).collect();
         drop(values);
         let mut ds = Dataset::new(title, GeometryType::None, fields);
-        // The table holds a value for every column of every row: the rows that fit the memory the
-        // file's size allows are kept, and the rest counted.
+        // The table holds a value for every column of every row, and their text: each row is taken
+        // from the pool as it is made, and what its values held as the layer's row given back once
+        // they are moved into it. Rows past the pool are left out, and counted.
         let per_row = (ds.fields.len() * std::mem::size_of::<Value>()).max(1) + DENSE_ROW_OVERHEAD;
-        let fit = *dense_left / per_row;
-        if rows.len() > fit {
-            layer.dense_over += rows.len() - fit;
-            rows.truncate(fit);
-        }
-        *dense_left -= rows.len() * per_row;
+        let mut held = layer.held;
+        let count = rows.len();
         for (r, (g, attrs)) in rows.into_iter().enumerate() {
             if !at_row(r, "made") {
                 return Err(stopped());
             }
+            let text: usize = attrs.iter().map(|(_, v)| v.len()).sum();
+            if !pool.take(per_row.saturating_add(text)) {
+                layer.dense_over += count - r;
+                break;
+            }
+            let freed = (text + attrs.len() * VALUE_OVERHEAD).min(held);
+            held -= freed;
+            pool.give(freed);
             let mut row = vec![Value::Null; ds.fields.len()];
             for (k, v) in attrs {
                 if let (Some(slot), Some(f)) = (row.get_mut(k), ds.fields.get(k)) {
@@ -4064,6 +4138,8 @@ fn finish(
             }
             ds.push_next(g, row);
         }
+        // The rest the layer's rows held (their names, those left out) is given back with them.
+        pool.give(held);
         ds.geometry_type = crate::model::dominant_type(&ds);
         let mut rep = if out.is_empty() { std::mem::take(&mut file) } else { ReadReport::default() };
         let name = ds.name.clone();
@@ -4108,8 +4184,8 @@ fn finish(
         );
         say(
             layer.coarse,
-            "feature has arcs or geodesics drawn with fewer points than that needs (a curve's most points, or the file's point allowance, ran out)",
-            "features have arcs or geodesics drawn with fewer points than that needs (a curve's most points, or the file's point allowance, ran out)",
+            "feature has arcs or geodesics drawn with fewer points than that needs (a curve's most points, or the points the read may add, ran out)",
+            "features have arcs or geodesics drawn with fewer points than that needs (a curve's most points, or the points the read may add, ran out)",
         );
         let segments = layer.unread_segments.said();
         say(
@@ -4174,8 +4250,8 @@ fn finish(
         );
         say(
             layer.dense_over,
-            "row is left out: the table would pass the memory the file's size allows",
-            "rows are left out: the table would pass the memory the file's size allows",
+            "row is left out: the memory set aside for the read ran out making the table",
+            "rows are left out: the memory set aside for the read ran out making the table",
         );
         say(
             layer.unlocated,
@@ -4234,8 +4310,13 @@ fn finish(
         );
         say(
             layer.over_bytes,
-            "value wasn't kept: past the memory the file's size allows",
-            "values weren't kept: past the memory the file's size allows",
+            "value wasn't kept: the memory set aside for the read ran out holding values",
+            "values weren't kept: the memory set aside for the read ran out holding values",
+        );
+        say(
+            layer.paths_over,
+            "value in a record wasn't kept: the memory set aside for the read ran out holding the paths of nested values",
+            "values in records weren't kept: the memory set aside for the read ran out holding the paths of nested values",
         );
         say(
             layer.shortened,

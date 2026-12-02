@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_admits_every_file_the_size_check_does_and_its_allowances_stay_within_it() {
+    fn the_plan_admits_every_file_the_size_check_does_and_the_read_holds_no_more_than_it() {
         // A file at the limit is never refused as needing more memory than the read may hold
         // (the read is planned at three times the file, and the run within PLANNED_TOTAL, as the
         // const assertion beside LIMITS checks), and one byte more is refused by its size.
