@@ -46,7 +46,7 @@ pub const PLANNED_TOTAL: usize = 2816 << 20;
 /// the plan once the file and the reply are counted for the read to hold beside the file. That is
 /// more than three times the largest file, so the size check is the one that refuses: a file within
 /// it is never refused as needing more than the read may hold. Arcs and geodesics add at most the
-/// points half of [`REPLY_BYTES`] holds (2,419,693), so a file of many arcs draws them with fewer
+/// points half of [`REPLY_BYTES`] holds (2,419,790), so a file of many arcs draws them with fewer
 /// points, and says so, rather than losing rows from the reply.
 pub const LIMITS: aixm::Limits = aixm::Limits {
     max_file_bytes: MAX_FILE_BYTES,

@@ -3218,6 +3218,7 @@ fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
     assert!(added_points(300 << 20, desktop, all) > added_points(300 << 20, web, all));
     // Within what the reply holds, when the limits say it.
     let reply = crate::output::added_points_within(240 << 20);
+    assert_eq!(reply, 2_419_790, "the figure the README and AIXM (Desktop) give");
     assert_eq!(added_points(300 << 20, desktop, reply), reply);
     assert_eq!(added_points(6 << 20, web, reply), 524_288);
     // And a plan too small for the least still bounds it.
@@ -3229,7 +3230,12 @@ fn the_allowances_together_stay_within_the_plan() {
     // At the web plugin's limits, at a native program's (the desktop's 1,584 MiB for files of up
     // to 512 MB), and at a plan of three times the file: every file admitted has room for a
     // position for each WRITTEN_POSITION_BYTES of it, and the allowances never pass the plan.
-    let desktop = Limits { max_file_bytes: 512 << 20, planned: 1584 << 20, max_file_is: "", max_added_points: 2_419_693 };
+    let desktop = Limits {
+        max_file_bytes: 512 << 20,
+        planned: 1584 << 20,
+        max_file_is: "",
+        max_added_points: crate::output::added_points_within(240 << 20),
+    };
     assert!(Limits::WEB.plan_holds() && desktop.plan_holds());
     for len in [0, 1, 1000, 1 << 20, 10 << 20, 64 << 20, 512 << 20] {
         let planned = len * HELD_PER_BYTE;

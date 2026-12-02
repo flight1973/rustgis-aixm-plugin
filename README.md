@@ -200,7 +200,7 @@ SNAPSHOT, and that is said.
   text itself is often half that). Past about 250 MB of AIXM, some layers usually lose rows, and
   sooner for dense coordinates (a 250 MB message of dense airspace kept 2,266 of its 4,826
   airspaces); each says how many. Read a smaller extract, or one kind of feature, for the rest.
-  Arcs and geodesics add at most 2,419,693 points, what half the result holds: past that they are
+  Arcs and geodesics add at most 2,419,790 points, what half the result holds: past that they are
   drawn with fewer points, and the result says so, so a message of many arcs keeps its rows.
 
 ### Both
