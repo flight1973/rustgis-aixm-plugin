@@ -213,37 +213,59 @@ pub type Result<T> = std::result::Result<T, DataError>;
 /// otherwise (or with no values) Text. A number with a leading zero (an identifier) keeps its
 /// column Text, as does one whose digits a Double doesn't keep, so no digit is lost.
 pub fn text_type<'a>(vals: impl Iterator<Item = &'a str>) -> FieldType {
-    let mut ty: Option<FieldType> = None;
-    // A whole number a Double can't hold: fine in an Integer column, not in a Double one.
-    let mut whole_past_double = false;
+    let mut t = TextType::default();
     for v in vals {
+        if t.add(v) {
+            break;
+        }
+    }
+    t.ty()
+}
+
+/// [`text_type`] worked out a value at a time, so a table's columns are typed in one pass over its
+/// rows without listing each column's values.
+#[derive(Clone, Copy, Default)]
+pub struct TextType {
+    ty: Option<FieldType>,
+    /// A whole number a Double can't hold: fine in an Integer column, not in a Double one.
+    whole_past_double: bool,
+}
+
+impl TextType {
+    /// Takes in a value; true once the column is Text, whatever comes after.
+    pub fn add(&mut self, v: &str) -> bool {
+        if self.ty == Some(FieldType::Text) {
+            return true;
+        }
         let v = v.trim();
         if v.is_empty() {
-            continue;
+            return false;
         }
         let t = if has_leading_zero(v) {
             FieldType::Text
         } else if let Ok(i) = v.parse::<i64>() {
-            whole_past_double |= (i as f64) as i128 != i128::from(i);
+            self.whole_past_double |= (i as f64) as i128 != i128::from(i);
             FieldType::Integer
         } else if double_holds(v) {
             FieldType::Double
         } else {
             FieldType::Text
         };
-        ty = Some(match (ty, t) {
+        self.ty = Some(match (self.ty, t) {
             (None, t) => t,
             (Some(FieldType::Text), _) | (_, FieldType::Text) => FieldType::Text,
             (Some(a), b) if a == b => a,
             _ => FieldType::Double,
         });
-        if ty == Some(FieldType::Text) {
-            break;
-        }
+        self.ty == Some(FieldType::Text)
     }
-    match ty {
-        Some(FieldType::Double) if whole_past_double => FieldType::Text,
-        ty => ty.unwrap_or(FieldType::Text),
+
+    /// The column's type, from the values taken in.
+    pub fn ty(&self) -> FieldType {
+        match self.ty {
+            Some(FieldType::Double) if self.whole_past_double => FieldType::Text,
+            ty => ty.unwrap_or(FieldType::Text),
+        }
     }
 }
 

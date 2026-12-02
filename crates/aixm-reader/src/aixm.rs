@@ -2094,8 +2094,10 @@ type SharedPaths = std::rc::Rc<std::cell::RefCell<Paths>>;
 /// ([`path_columns`]).
 type Nested = Vec<(usize, Option<String>)>;
 
-/// A row being built: its values, simple ones by column and nested ones by path.
-#[derive(Default, Clone)]
+/// A row being built: its values, simple ones by column and nested ones by path. What it holds is
+/// taken from the read's pool as it grows (when it has one), and given back when it is dropped or
+/// added to its layer, which keeps what the layer holds of it ([`Layers::push`]).
+#[derive(Default)]
 struct Row {
     attrs: Attrs,
     /// Every column named, null or not, in order, and the same as a set.
@@ -2108,10 +2110,13 @@ struct Row {
     records: HashMap<String, usize>,
     /// Values of names past [`MAX_COLUMNS`], or nested past [`MAX_PATH`], not kept.
     capped: usize,
-    /// The bytes its values and their names and paths hold, and the most they may (none until
-    /// set: a row being read stops keeping values past what the read's pool has left).
+    /// The bytes its values and their names and paths hold as its layer keeps them (`bytes`), and
+    /// besides them while it is built (`building`: each column's name in its list, its set and its
+    /// map of values).
     bytes: usize,
-    limit: Option<usize>,
+    building: usize,
+    /// The read's pool, that what it holds is taken from (none: it takes freely).
+    pool: Option<Pool>,
     /// Values not kept: past the memory set aside for the read.
     over_bytes: usize,
     /// Values in records not kept: their paths would pass the memory set aside for the read.
@@ -2126,8 +2131,60 @@ struct Row {
 /// one several features have.
 type Links = std::rc::Rc<HashMap<String, Option<String>>>;
 
+impl Drop for Row {
+    fn drop(&mut self) {
+        if let Some(pool) = &self.pool {
+            pool.give(self.bytes + self.building);
+        }
+    }
+}
+
 impl Row {
-    /// Names a column; false past [`MAX_COLUMNS`] names, when its value isn't kept (counted).
+    /// Takes `n` bytes from the row's pool; false (taking nothing) past what it has left.
+    fn hold(&self, n: usize) -> bool {
+        self.pool.as_ref().is_none_or(|p| p.take(n))
+    }
+
+    /// Gives back `n` bytes of its values taken before.
+    fn release(&mut self, n: usize) {
+        let n = n.min(self.bytes);
+        self.bytes -= n;
+        if let Some(pool) = &self.pool {
+            pool.give(n);
+        }
+    }
+
+    /// What it holds, in bytes, while it is a row being built.
+    fn held(&self) -> usize {
+        self.bytes + self.building
+    }
+
+    /// A copy of it, for another row of its feature (a part's, a record's), its bytes taken from
+    /// the pool; `None` past what the pool has left.
+    fn copy(&self) -> Option<Row> {
+        if !self.hold(self.held()) {
+            return None;
+        }
+        Some(Row {
+            attrs: self.attrs.clone(),
+            columns: self.columns.clone(),
+            named: self.named.clone(),
+            paths: self.paths.clone(),
+            interned: std::rc::Rc::clone(&self.interned),
+            records: self.records.clone(),
+            capped: self.capped,
+            bytes: self.bytes,
+            building: self.building,
+            pool: self.pool.clone(),
+            over_bytes: self.over_bytes,
+            paths_over: self.paths_over,
+            links: std::rc::Rc::clone(&self.links),
+            unresolved: self.unresolved,
+        })
+    }
+
+    /// Names a column; false past [`MAX_COLUMNS`] names, or what the pool has left, when its value
+    /// isn't kept (counted).
     fn name(&mut self, key: &str, value: bool) -> bool {
         if self.named.contains(key) {
             return true;
@@ -2136,15 +2193,21 @@ impl Row {
             self.capped += usize::from(value);
             return false;
         }
+        let cost = 2 * key.len() + ROW_COLUMN_OVERHEAD;
+        if !self.hold(cost) {
+            self.over_bytes += usize::from(value);
+            return false;
+        }
+        self.building += cost;
         self.named.insert(key.to_string());
         self.columns.push(key.to_string());
         true
     }
 
-    /// Takes `cost` bytes for a value, or counts it as not kept past the row's limit.
+    /// Takes `cost` bytes for a value, or counts it as not kept past what the pool has left.
     fn afford(&mut self, cost: usize) -> bool {
         let cost = cost + VALUE_OVERHEAD;
-        if self.limit.is_some_and(|l| self.bytes + cost > l) {
+        if !self.hold(cost) {
             self.over_bytes += 1;
             return false;
         }
@@ -2199,13 +2262,15 @@ impl Row {
     }
 
     fn null(&mut self, key: &str) {
-        // Its name is paid for as a value would be, though nothing is lost past the limit.
+        // Its name is paid for as a value would be, though nothing is lost past the pool.
         let cost = key.len() + VALUE_OVERHEAD;
-        if self.named.contains(key) || self.columns.len() >= MAX_COLUMNS || self.limit.is_some_and(|l| self.bytes + cost > l) {
+        if self.named.contains(key) || self.columns.len() >= MAX_COLUMNS || !self.hold(cost) {
             return;
         }
         self.bytes += cost;
-        let _ = self.name(key, false);
+        if !self.name(key, false) {
+            self.release(cost);
+        }
     }
 
     /// A property's simple value as attributes, under `prefix`.
@@ -2269,7 +2334,7 @@ impl Row {
                             if self.afford(cost) {
                                 match self.path_id(at) {
                                     Some(id) => self.paths.push((id, value)),
-                                    None => self.bytes = self.bytes.saturating_sub(cost + VALUE_OVERHEAD),
+                                    None => self.release(cost + VALUE_OVERHEAD),
                                 }
                             }
                         }
@@ -2310,7 +2375,7 @@ impl Row {
                     }
                     match self.path_id(at) {
                         Some(id) => self.paths.push((id, value)),
-                        None => self.bytes = self.bytes.saturating_sub(cost + VALUE_OVERHEAD),
+                        None => self.release(cost + VALUE_OVERHEAD),
                     }
                 }
             }
@@ -2482,12 +2547,15 @@ impl Layers {
         kind: &str,
         label: &str,
         geometry: Option<Geometry>,
-        row: Row,
+        mut row: Row,
         notes: Option<&ShapeNotes>,
         change: (bool, bool),
     ) -> Option<usize> {
+        // A row built in the pool already holds what the layer keeps of it, and gives back the rest;
+        // one built outside it takes it now.
         let cells = row.weight();
-        if cells > self.pool.left() {
+        let held = if row.pool.is_some() { row.held() } else { 0 };
+        if cells > held + self.pool.left() {
             self.rows_over += 1;
             return None;
         }
@@ -2496,7 +2564,12 @@ impl Layers {
             return None;
         };
         let layer = self.list.get_mut(i)?;
-        self.pool.take(cells);
+        (row.bytes, row.building) = (0, 0);
+        if held >= cells {
+            self.pool.give(held - cells);
+        } else {
+            self.pool.take(cells - held);
+        }
         layer.held += cells;
         layer.capped += row.capped;
         layer.over_bytes += row.over_bytes;
@@ -2515,7 +2588,7 @@ impl Layers {
         if let Some(n) = notes {
             layer.take_notes(n, geometry.is_some());
         }
-        layer.rows.push((geometry, attrs, row.paths));
+        layer.rows.push((geometry, attrs, std::mem::take(&mut row.paths)));
         Some(i)
     }
 }
@@ -2559,8 +2632,15 @@ fn merged(gs: Vec<Geometry>) -> Option<Geometry> {
     }))
 }
 
-/// What keeping one value costs besides its text: its slot, its column's or path step's slot.
-const VALUE_OVERHEAD: usize = 24;
+/// What keeping one value costs besides its text: its slot and its column's or path step's
+/// number, and its text's allocation rounded up (32 to 48 bytes a value as a layer keeps them,
+/// measured).
+const VALUE_OVERHEAD: usize = 40;
+
+/// What a row being built holds for each column it names besides the value and twice the name: the
+/// name in its list, its set and its map of values, and their slots and nodes (230 to 300 bytes a
+/// column with its value, measured).
+const ROW_COLUMN_OVERHEAD: usize = 200;
 
 /// What a read may hold beside the file ([`Limits::planned`]), shared by everything it keeps:
 /// rows (and those held for tables), the tables made of them, the paths of nested values, the
@@ -3255,13 +3335,11 @@ fn read_within_reporting(
             .enumerate()
             .flat_map(|(i, ps)| ps.iter().copied().filter(move |p| last.get(&property_key(*p)) == Some(&i)))
             .collect();
-        // A row being read keeps no more than the layers still may.
-        let mut row = Row {
-            limit: Some(layers.pool.left()),
-            interned: std::rc::Rc::clone(&paths),
-            links: std::rc::Rc::clone(&links),
-            ..Row::default()
-        };
+        // A row being read holds what it keeps in the pool, as it reads it.
+        let mut row = Row::default();
+        row.pool = Some(pool.clone());
+        row.interned = std::rc::Rc::clone(&paths);
+        row.links = std::rc::Rc::clone(&links);
         row.set("identifier", bare_id(id).into_owned());
         let valid = |t: Option<f64>| t.map(|t| crate::time::format(t, "YYYY-MM-DDTHH:mm:ss") + "Z");
         match valid(base.begin) {
@@ -3299,9 +3377,9 @@ fn read_within_reporting(
             _ => feature_rows(&props, &mut row, &mut shapes, &mut layers, kind, temporary, snapshot),
         };
         if !placed {
-            // Held until it is known whether its kind has a layer: taken from the pool now, and
-            // given back as the row is added.
-            let w = row.weight() + layers.feature.len() + kind.len();
+            // Held until it is known whether its kind has a layer, in the pool as it was read (and
+            // its feature's and kind's names beside it), and given back as the row is added.
+            let w = layers.feature.len() + kind.len();
             if layers.pool.take(w) {
                 shapeless.push((kind.to_string(), row, temporary, snapshot, layers.feature.clone(), w));
             } else {
@@ -3558,7 +3636,10 @@ fn feature_rows(
         for (name, g) in shaped {
             let mut notes = ShapeNotes::default();
             let geom = shapes.shape(g, &mut notes);
-            let mut r = row.clone();
+            let Some(mut r) = row.copy() else {
+                layers.rows_over += 1;
+                continue;
+            };
             r.shape_values(g, &name);
             // A kind's shapes under different properties are different layers (an airport's
             // reference point and its boundary); a kind with one is one layer, titled by its kind.
@@ -3590,7 +3671,7 @@ fn feature_rows(
             row.property(*p, "");
         }
         let line = line.map(|l| vec![l]);
-        let i = layers.push(kind, "curveExtent", line.map(Geometry::Line), row.clone(), Some(&notes), change);
+        let i = layers.push(kind, "curveExtent", line.map(Geometry::Line), std::mem::take(row), Some(&notes), change);
         if let Some(l) = layers.at(i) {
             l.shapes_in_records += in_records;
         }
@@ -3612,7 +3693,7 @@ fn feature_rows(
             row.property(*p, "");
         }
         let notes = ShapeNotes { route_unlocated: missing, route_no_ends: !missing, ..ShapeNotes::default() };
-        let i = layers.push(kind, "curveExtent", None, row.clone(), Some(&notes), change);
+        let i = layers.push(kind, "curveExtent", None, std::mem::take(row), Some(&notes), change);
         if let Some(l) = layers.at(i) {
             l.shapes_in_records += in_records;
         }
@@ -3621,19 +3702,16 @@ fn feature_rows(
     if parts.is_empty() {
         return false;
     }
-    // Rows copied for the records stay within the read's pool: checked before each copy, as a
-    // vertical structure's parts are.
-    let mut room = layers.pool.left();
+    // Rows copied for the records are each held in the read's pool, as a vertical structure's
+    // parts are.
     let first_label = parts.iter().flat_map(|p| nested_shapes(*p)).next().map_or("points", |g| element_family(local(&g)));
     for p in unlocated {
-        if row.weight() > room {
+        let Some(mut r) = row.copy() else {
             layers.rows_over += 1;
             continue;
-        }
-        let mut r = row.clone();
+        };
         let mut path = vec![(local(&p).to_string(), 1)];
         r.record(p, &mut path, false);
-        room = room.saturating_sub(r.weight());
         let i = layers.push(kind, first_label, None, r, None, (false, false));
         if let Some(l) = layers.at(i) {
             l.unlocated += 1;
@@ -3641,14 +3719,12 @@ fn feature_rows(
     }
     let count = parts.len();
     for (k, p) in parts.into_iter().enumerate() {
-        if row.weight() > room {
+        let Some(mut r) = row.copy() else {
             layers.rows_over += count - k;
             break;
-        }
-        let mut r = row.clone();
+        };
         let mut path = vec![(local(&p).to_string(), 1)];
         r.record(p, &mut path, false);
-        room = room.saturating_sub(r.weight());
         // The record's shapes by family, each family a row of its own (most records have one).
         let mut by_family: BTreeMap<&'static str, (Vec<Geometry>, ShapeNotes)> = BTreeMap::new();
         for g in nested_shapes(p) {
@@ -3661,14 +3737,22 @@ fn feature_rows(
         }
         // What the feature was is said once for it, with its first row.
         let change = if k == 0 { change } else { (false, false) };
-        for (label, (gs, mut notes)) in by_family {
+        // Each family's row a copy of the record's, the last the record's own.
+        let families = by_family.len();
+        let mut r = Some(r);
+        for (j, (label, (gs, mut notes))) in by_family.into_iter().enumerate() {
+            let this = if j + 1 == families { r.take() } else { r.as_ref().and_then(Row::copy) };
+            let Some(this) = this else {
+                layers.rows_over += 1;
+                continue;
+            };
             // None drawn: the row is said to be without a shape, not its shapes one by one.
             let bad = gs.is_empty() && notes.parts_lost > 0;
             let empty = gs.is_empty() && !bad;
             if bad {
                 notes.parts_lost = 0;
             }
-            let i = layers.push(kind, label, merged(gs), r.clone(), Some(&notes), change);
+            let i = layers.push(kind, label, merged(gs), this, Some(&notes), change);
             if let Some(l) = layers.at(i) {
                 l.unreadable += usize::from(bad);
                 l.shapeless += usize::from(empty);
@@ -3753,7 +3837,7 @@ fn airspace(
             geom = merged(parts);
         }
     }
-    let i = layers.push(kind, "", geom, row.clone(), Some(notes), (temporary > 0, snapshot));
+    let i = layers.push(kind, "", geom, std::mem::take(row), Some(notes), (temporary > 0, snapshot));
     if let Some(l) = layers.at(i) {
         if !drawable {
             l.derived += 1;
@@ -3806,16 +3890,14 @@ fn vertical_structure(
         return false;
     }
     let mut rows = Vec::new();
-    // Rows copied for the parts stay within the read's pool: checked before each copy, so a
+    // Rows copied for the parts are each held in the read's pool until they are added, so a
     // structure of many parts and many values can't outgrow it.
-    let mut room = layers.pool.left();
     let count = parts.len();
     for (k, vp) in parts.into_iter().enumerate() {
-        if row.weight() > room {
+        let Some(mut r) = row.copy() else {
             layers.rows_over += count - k;
             break;
-        }
-        let mut r = row.clone();
+        };
         let mut notes = ShapeNotes::default();
         let mut geom = None;
         let mut unreadable = 0;
@@ -3840,7 +3922,6 @@ fn vertical_structure(
         if geom.is_some() {
             notes.parts_lost += unreadable;
         }
-        room = room.saturating_sub(r.weight());
         rows.push((geom, r, notes, bad));
     }
     // A part with no shape goes with the structure's first family of parts.
@@ -4097,20 +4178,17 @@ fn finish(
             }
             rows.push((g, merged));
         }
-        // Each column typed from its values, looked at where they are.
-        let mut values: Vec<Vec<&str>> = vec![Vec::new(); layer.columns.len()];
+        // Each column typed from its values, looked at where they are, in one pass.
+        let mut types = vec![crate::model::TextType::default(); layer.columns.len()];
         for (_, attrs) in &rows {
             for (k, v) in attrs {
-                if let Some(col) = values.get_mut(*k)
-                    && !v.is_empty()
-                {
-                    col.push(v);
+                if let Some(t) = types.get_mut(*k) {
+                    t.add(v);
                 }
             }
         }
-        let fields: Vec<Field> =
-            layer.columns.iter().zip(&values).map(|(c, vs)| Field::new(c.clone(), crate::model::text_type(vs.iter().copied()))).collect();
-        drop(values);
+        let fields: Vec<Field> = layer.columns.iter().zip(&types).map(|(c, t)| Field::new(c.clone(), t.ty())).collect();
+        drop(types);
         let mut ds = Dataset::new(title, GeometryType::None, fields);
         // The table holds a value for every column of every row, and their text: each row is taken
         // from the pool as it is made, and what its values held as the layer's row given back once
@@ -4122,7 +4200,8 @@ fn finish(
             if !at_row(r, "made") {
                 return Err(stopped());
             }
-            let text: usize = attrs.iter().map(|(_, v)| v.len()).sum();
+            // Each text value's allocation, rounded as the allocator does.
+            let text: usize = attrs.iter().map(|(_, v)| v.len().next_multiple_of(16)).sum();
             if !pool.take(per_row.saturating_add(text)) {
                 layer.dense_over += count - r;
                 break;

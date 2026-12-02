@@ -3361,6 +3361,32 @@ fn a_root_declaring_more_than_its_small_members_hold_reads_whole() {
 }
 
 #[test]
+fn copies_of_a_row_are_held_in_the_pool_at_what_they_hold_while_built() {
+    // A structure of many values and many parts: each part's row is a copy of the structure's,
+    // held until all are read. A row being built holds far more than its values' text (each column's
+    // name in a list, a set and a map), and the copies are held at that, so no more are kept than
+    // the pool holds; counted at their text, the plan would hold several times as many.
+    let values: String = (0..200).map(|i| format!("<aixm:p{i}>x</aixm:p{i}>")).collect();
+    let parts = "<aixm:part><aixm:VerticalStructurePart gml:id=\"q\"/></aixm:part>".repeat(1000);
+    let body = format!("<aixm:name>MANY</aixm:name>{values}{parts}");
+    let bytes = message(&feature(
+        "VerticalStructure",
+        "v",
+        &[slice("VerticalStructure", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)],
+    ));
+    let limits = web_at_a_sixty_fourth();
+    let out = read_limited("t.xml", &bytes, &at("2026-01-15"), &limits).unwrap();
+    let rows: usize = out.iter().map(|(d, _)| d.features.len()).sum();
+    assert!(rows > 0 && rows * 200 * ROW_COLUMN_OVERHEAD <= limits.planned, "{rows} rows");
+    assert!(rows * 200 * (4 + VALUE_OVERHEAD) * 3 < limits.planned, "counted at their text, more would fit: {rows}");
+    assert!(
+        said(&out).iter().any(|m| m.ends_with("rows left out: the memory set aside for the read ran out holding rows")),
+        "{:?}",
+        said(&out)
+    );
+}
+
+#[test]
 fn running_out_of_the_pool_keeps_what_was_read_and_says_which_kind_ran_out() {
     // A long value on every one of many records, each a row: at the least memory a file of its size
     // is admitted with, the rows run out the pool. Those read first are kept, and the rest counted
