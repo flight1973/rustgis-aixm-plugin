@@ -5,16 +5,21 @@ __pycache__/
 # Credentials never go in this repository: FAA keys, tokens and certificates belong in the
 # operating system's secret store (see README › Credentials).
 .env
-.env.local
-.env.*.local
+.env.*
 !.env.example
-credentials.json
-secrets.toml
+credentials.*
+secrets.*
+*.secret
+*.secrets
+*.token
 *.pem
 *.key
 *.p12
 *.pfx
 *.jks
 *.keystore
-*.secret
-*.token
+# Source and documentation named like a credential file are kept.
+!*.rs
+!*.md
+!*.py
+!*.toml.example
