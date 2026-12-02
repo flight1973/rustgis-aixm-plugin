@@ -30,19 +30,19 @@ const MAX_FILE_BYTES: usize = 512 << 20;
 /// and each layer that loses some says how many.
 pub const REPLY_BYTES: usize = 240 << 20;
 
-/// What the reply's JSON values hold for each byte of GeoJSON they are written as, at most:
-/// `serde_json`'s tree of it (a value for each number, a map for each object) takes two to three
-/// times its text. The reply is written from them as it goes, so its text is never held whole.
-const REPLY_HELD_PER_BYTE: usize = 3;
+/// What the reply's JSON values hold for each byte of GeoJSON they are counted as, at most
+/// ([`output::REPLY_HELD_PER_BYTE`]: each row counted with its maps' share too). The reply is
+/// written from them as it goes, so its text is never held whole.
+const REPLY_HELD_PER_BYTE: usize = output::REPLY_HELD_PER_BYTE;
 
 /// The most a run is planned to hold at once, 2.75 GiB: the file (512 MiB), what the read holds
 /// beside it ([`LIMITS`]`.planned`, at least three times the file, [`aixm::HELD_PER_BYTE`]) and
-/// the reply's JSON values (three times [`REPLY_BYTES`], 720 MiB), counted as if all were held
-/// together. (The file's bytes are dropped before the reply is made, and the read's layers as it
-/// is made, so a run holds less: 1.8 GiB reading a 503 MB message of many values, and 2.6 GiB one
-/// of 599,204 designated points, as measured. The reply's JSON values take more for a small row
-/// than three times what it counts, so a message of still smaller features can pass the plan a
-/// little: 2.81 GiB for 689,343 bare designated points in 503 MB.)
+/// the reply's JSON values (three times [`REPLY_BYTES`], 720 MiB, each row counted with its maps'
+/// share, so a result of many small rows keeps what that holds and says the rest are left out),
+/// counted as if all were held together. (The file's bytes are dropped before the reply is made,
+/// and the read's layers as it is made, so a run holds less: 1.7 GiB reading a 503 MB message of
+/// many values, and 2.0 and 2.1 GiB ones of 599,204 designated points and 689,343 bare ones,
+/// as measured.)
 pub const PLANNED_TOTAL: usize = 2816 << 20;
 
 /// What the program reads, within [`PLANNED_TOTAL`]: files of up to 512 MB, and what is left of

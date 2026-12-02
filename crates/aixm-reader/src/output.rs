@@ -25,6 +25,20 @@ pub const MAX_ROWS: usize = 5_000_000;
 /// memory.
 pub const MAX_REPLY_BYTES: usize = 60 << 20;
 
+/// What the reply's JSON values hold for each byte of GeoJSON they are written as, at most,
+/// beside the maps each row's are kept in ([`MAP_BYTES`]): `serde_json`'s tree of the text (a value
+/// for each number, a string for each name and text) takes two to three times it.
+pub const REPLY_HELD_PER_BYTE: usize = 3;
+
+/// What one map of the reply's JSON values holds however few entries it has: a node of the B-tree
+/// `serde_json` keeps an object in (eleven names and values, and its links). A row is kept in two
+/// (the feature and its properties) and a third for its shape: 1,896 bytes beside its values,
+/// which for a row of few values (a designated point with its identifier and date, 2,240 bytes held
+/// as measured) is several times its text. Each row is counted with its maps' share of
+/// [`REPLY_HELD_PER_BYTE`] times the budget, so a result of many small rows keeps the rows its
+/// values' memory holds, and says the rest are left out.
+const MAP_BYTES: usize = 11 * (std::mem::size_of::<String>() + std::mem::size_of::<Json>()) + 16;
+
 /// What a written position takes, at most: two numbers of up to 24 characters each (as
 /// `-1.2345678901234567e-300` is written), the brackets and the commas.
 const POSITION_BYTES: usize = 2 * 24 + 4;
@@ -70,7 +84,7 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
             let n = if left_out == 1 { String::new() } else { format!("{left_out} ") };
             messages.push((
                 format!(
-                    "{name}: {n}{rows} left out: the result would pass the {} MB this plugin's result may come to (read a smaller extract of the message)",
+                    "{name}: {n}{rows} left out: the result would pass the {} MB this plugin's result may come to, counting the memory each row's values take (read a smaller extract of the message)",
                     limit_mb
                 ),
                 true,
@@ -127,7 +141,8 @@ pub fn tool_output_within(read: Vec<(Dataset, ReadReport)>, mut budget: usize) -
     Json::Object(out)
 }
 
-/// A dataset's rows as a FeatureCollection, as many as `budget` holds, and how many were left out.
+/// A dataset's rows as a FeatureCollection, as many as `budget` holds (each counted at the most it
+/// is written as, and its maps' share of the memory its values take), and how many were left out.
 /// The first row carries every column, null where it has no value, so RustGIS makes every field;
 /// the others carry their values only.
 fn collection(ds: Dataset, budget: &mut usize) -> (Json, usize) {
@@ -135,7 +150,9 @@ fn collection(ds: Dataset, budget: &mut usize) -> (Json, usize) {
     let mut features = Vec::with_capacity(total.min(MAX_ROWS));
     let mut left_out = 0;
     for (i, f) in ds.features.into_iter().enumerate() {
+        let maps = 2 + usize::from(f.geometry.is_some());
         let cost = ROW_BYTES
+            + (maps * MAP_BYTES).div_ceil(REPLY_HELD_PER_BYTE)
             + f.geometry.as_ref().map_or(0, |g| g.positions() * POSITION_BYTES + parts(g) * PART_BYTES)
             + ds.fields.iter().zip(&f.attrs).map(|(field, v)| value_bytes(&field.name, v, i == 0)).sum::<usize>();
         if i >= MAX_ROWS || cost > *budget {
@@ -284,6 +301,23 @@ mod tests {
         // Within it, nothing is said.
         let out = tool_output(vec![(dataset("t DesignatedPoint", 100), ReadReport::default())]);
         assert_eq!(out["messages"], json!([]));
+    }
+
+    #[test]
+    fn small_rows_are_counted_with_the_maps_their_values_are_kept_in() {
+        // Three maps a row with a shape (the feature, its geometry, its properties): 1,896 bytes as
+        // the docs say. Rows of a point and two values each are kept only as many as the memory
+        // set aside for the values (REPLY_HELD_PER_BYTE times the budget) holds their maps, and the
+        // rest are said.
+        assert_eq!(3 * MAP_BYTES, 1896);
+        let budget = 1 << 20;
+        let out = tool_output_within(vec![(dataset("t DesignatedPoint", 10_000), ReadReport::default())], budget);
+        let kept = out["layers"][0]["geojson"]["features"].as_array().map_or(0, Vec::len);
+        let written = out["layers"][0]["geojson"].to_string().len();
+        assert!(kept > 0 && kept * 3 * MAP_BYTES <= REPLY_HELD_PER_BYTE * budget, "{kept}");
+        assert!(written * 3 < budget, "their text is under a third of the budget: the maps limit them, not the text ({written})");
+        let said = out["messages"][0].as_str().unwrap_or_default();
+        assert!(said.ends_with("counting the memory each row's values take (read a smaller extract of the message)"), "{said}");
     }
 
     #[test]
