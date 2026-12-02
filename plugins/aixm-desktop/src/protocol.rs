@@ -2,8 +2,8 @@
 //! use stderr for diagnostics from native libraries.
 //!
 //! From opengeos/rustgis-rust-process-plugin-template (MIT; see THIRD-PARTY-LICENSES), unchanged
-//! but for this note, the `expect`s on what read-aixm doesn't use, and its tests' lint attribute
-//! (clippy.toml allows unwrap in tests).
+//! but for this note, the `expect`s on what read-aixm doesn't use, its tests' lint attribute
+//! (clippy.toml allows unwrap in tests), and `finish` moving the result into its envelope.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
@@ -74,12 +74,16 @@ impl<R: BufRead, W: Write> Connection<R, W> {
         self.send(&json!({"log": text}))
     }
 
-    /// Finish this invocation with exactly one success or error envelope.
+    /// Finish this invocation with exactly one success or error envelope. The result is moved into
+    /// it: `json!` would serialize a copy, holding the reply's values twice.
     pub fn finish(&mut self, result: Result<Value, String>) -> Result<(), String> {
-        self.send(&match result {
-            Ok(value) => json!({"ok": value}),
-            Err(error) => json!({"error": error}),
-        })
+        let (key, value) = match result {
+            Ok(value) => ("ok", value),
+            Err(error) => ("error", Value::String(error)),
+        };
+        let mut envelope = serde_json::Map::new();
+        envelope.insert(key.into(), value);
+        self.send(&Value::Object(envelope))
     }
 }
 
