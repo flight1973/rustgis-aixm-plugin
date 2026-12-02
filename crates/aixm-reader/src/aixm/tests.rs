@@ -3676,6 +3676,37 @@ fn a_record_family_whose_row_cant_be_copied_gives_back_its_shapes() {
 }
 
 #[test]
+fn a_pool_filled_by_a_rows_values_skips_its_shape_and_reads_the_features_after() {
+    // A line of many values, read first: its row fills the pool while it is built, and its
+    // positions can't be held. Its shape is skipped, and said with what filled the pool; the
+    // features after it read their shapes once its slices and what its row held while built are
+    // given back. The coordinates aren't blamed: they would fit.
+    let values: String = (0..1500).map(|i| format!("<aixm:p{i}>x</aixm:p{i}>")).collect();
+    let list = "50 10 ".repeat(100);
+    let body = format!(
+        r#"<aixm:designator>WIDE</aixm:designator>{values}<aixm:centreline><aixm:Curve srsName="urn:ogc:def:crs:EPSG::4326" gml:id="c"><gml:segments><gml:LineStringSegment><gml:posList>{list}</gml:posList></gml:LineStringSegment></gml:segments></aixm:Curve></aixm:centreline>"#
+    );
+    let wide = feature("Runway", "wide", &[slice("Runway", "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &body)]);
+    let after: String =
+        (0..5).map(|i| point(&format!("p{i}"), &[baseline(1, 0, "2025-01-01T00:00:00Z", None, &format!("P{i}"))])).collect();
+    let bytes = message(&(wide + &after));
+    let out = read_within("t.xml", &bytes, &at("2026-01-15"), bytes.len() * HELD_PER_BYTE).unwrap();
+    let notes = said(&out);
+    let runway = layer(&out, "t Runway");
+    assert_eq!(runway.features.len(), 1, "{notes:?}");
+    assert_eq!(runway.features[0].geometry, None);
+    let ds = layer(&out, "t DesignatedPoint");
+    assert_eq!(ds.features.len(), 5, "{notes:?}");
+    assert!(ds.features.iter().all(|f| f.geometry.is_some()), "{notes:?}");
+    assert!(!notes.iter().any(|m| m.contains("coordinates")), "{notes:?}");
+    assert!(
+        notes.iter().any(|m| m == "1 shape not read, its row kept without it: the memory set aside for the read ran out, most of it holding rows and their values"),
+        "{notes:?}"
+    );
+    assert!(!notes.iter().any(|m| m.contains("couldn't be read")), "{notes:?}");
+}
+
+#[test]
 fn the_only_row_a_feature_makes_is_its_row_not_a_copy() {
     // A point, a vertical structure of one part and a light system of one record, each of long
     // values: the pool holds its row once, not twice, and it makes one row. That row is the one

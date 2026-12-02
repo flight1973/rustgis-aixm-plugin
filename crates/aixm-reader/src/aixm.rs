@@ -819,6 +819,8 @@ struct ShapeNotes {
     /// Borders by reference not followed: past the work allowed, or too short to cut.
     border_allowance: usize,
     border_unusable: usize,
+    /// A shape not read: the pool was full of other data ([`Shapes::short`]).
+    short: bool,
 }
 
 /// Reads shapes, adding at most `budget` points to the file's positions.
@@ -830,12 +832,22 @@ struct Shapes {
     /// ran out.
     refused: bool,
     /// What the read holds: the positions written in the file and the points added to them are
-    /// held there, and whether reading ran out of room for written ones (no more shapes are read:
-    /// they would pass the plugin's memory). Each written position is paid for once, when its
-    /// shape is read for its feature: a shape read again or ahead ([`Shapes::quietly`]) isn't paid
-    /// for again.
+    /// held there. Each written position is paid for once, when its shape is read for its feature:
+    /// a shape read again or ahead ([`Shapes::quietly`]) isn't paid for again.
     pool: Pool,
+    /// Whether the written positions themselves ran out of room: those read so far and a shape's
+    /// own would pass the pool beside what the read must hold ([`Shapes::slices_held`],
+    /// [`Shapes::scopes_held`]). No more shapes are read: they would pass the plugin's memory.
     exhausted: bool,
+    /// What the feature being read holds of its wrapped slices, and the slices' namespace scopes
+    /// kept for the read: what the pool must hold beside shapes.
+    slices_held: usize,
+    scopes_held: usize,
+    /// While a shape is read, what held most of the pool when its positions couldn't be held,
+    /// though they would fit ([`SHORT_KINDS`]): it isn't read, and later ones are as room is given
+    /// back. Shapes not read so, by that kind.
+    short_kind: Option<usize>,
+    short: [usize; 4],
     /// What the shapes read hold in `pool`: their written positions and added points, less what
     /// those not kept gave back ([`Shapes::refund`]).
     held: usize,
@@ -904,6 +916,7 @@ impl ShapeNotes {
             border_unusable: self.border_unusable,
             path_unread: self.path_unread,
             radius_unit: self.radius_unit,
+            short: self.short,
             ..ShapeNotes::default()
         }
     }
@@ -936,8 +949,14 @@ impl ShapeNotes {
         self.path_unread |= o.path_unread;
         self.radius_unit |= o.radius_unit;
         self.zero_arcs |= o.zero_arcs;
+        self.short |= o.short;
     }
 }
+
+/// What can fill the pool so a shape's positions can't be held though they would fit, as a notice
+/// names it ([`Shapes::fullest`]).
+const SHORT_KINDS: [&str; 4] =
+    ["rows and their values", "the time slices being read", "the namespace scopes of time slices", "the shapes already read"];
 
 /// What reading a shape took ([`Shapes::charging`]): bytes of the pool and points of the budget of
 /// added points, given back ([`Shapes::refund`]) when its geometry isn't kept.
@@ -981,6 +1000,9 @@ impl Shapes {
     /// geometry isn't kept. One that can't be read gives back at once what reading it took.
     fn charged(&mut self, g: Node, notes: &mut ShapeNotes) -> (Option<Geometry>, Charge) {
         let (geom, charge) = self.charging(|s| s.shape(g, notes));
+        if let Some(n) = self.short_kind.take().and_then(|k| self.short.get_mut(k)) {
+            *n += 1;
+        }
         if geom.is_none() {
             self.refund(charge);
             return (None, Charge::default());
@@ -1066,7 +1088,15 @@ impl Shapes {
             if !self.quiet {
                 let need = (v.len() / dim).saturating_mul(std::mem::size_of::<Coord>());
                 if !self.pool.take(need) {
-                    self.exhausted = true;
+                    // Past what the pool can give coordinates at all: no more shapes are read. Short
+                    // of that, other data fills it for now: this shape isn't read.
+                    let room = self.pool.total().saturating_sub(self.slices_held.saturating_add(self.scopes_held));
+                    if self.held.saturating_add(need) > room {
+                        self.exhausted = true;
+                    } else {
+                        let k = self.fullest();
+                        self.short_kind.get_or_insert(k);
+                    }
                     return None;
                 }
                 self.held += need;
@@ -1737,10 +1767,27 @@ impl Shapes {
         shape
     }
 
-    /// A geometry element (AIXM's or GML's) as a geometry.
+    /// Which kind holds most of the pool ([`SHORT_KINDS`]): rows and the rest, the slices being
+    /// read, the scopes kept, or the shapes read.
+    fn fullest(&self) -> usize {
+        let used = self.pool.total().saturating_sub(self.pool.left());
+        let rows = used.saturating_sub(self.held.saturating_add(self.slices_held).saturating_add(self.scopes_held));
+        [rows, self.slices_held, self.scopes_held, self.held].into_iter().enumerate().max_by_key(|&(_, b)| b).map_or(0, |(k, _)| k)
+    }
+
+    /// A geometry element (AIXM's or GML's) as a geometry; none, and `notes.short`, when the pool
+    /// was too full of other data to hold its positions ([`Shapes::short_kind`]).
     fn shape(&mut self, g: Node, notes: &mut ShapeNotes) -> Option<Geometry> {
         (self.assumed_now, self.other_now, self.as_wgs84_now, self.assumed_order_now) = (false, false, false, false);
+        self.short_kind = None;
         let shape = self.read_shape(g, notes);
+        // Not read whole, it isn't drawn in part.
+        let shape = if self.short_kind.is_some() {
+            notes.short = true;
+            None
+        } else {
+            shape
+        };
         self.assumed_system += usize::from(self.assumed_now);
         self.assumed_order_count += usize::from(self.assumed_order_now);
         self.other_count += usize::from(self.other_now);
@@ -2712,6 +2759,11 @@ impl Pool {
         Pool(std::rc::Rc::new(PoolBytes { total, left: std::cell::Cell::new(total) }))
     }
 
+    /// What it was made with.
+    fn total(&self) -> usize {
+        self.0.total
+    }
+
     /// What is left to take.
     fn left(&self) -> usize {
         self.0.left.get()
@@ -2896,6 +2948,8 @@ struct FileNotes {
     /// The feature the written positions ran out in, and the features in force after it, left out.
     ran_out_in: Option<String>,
     past_positions: usize,
+    /// Shapes not read though their positions would fit, by what filled the pool ([`SHORT_KINDS`]).
+    short: [usize; 4],
     not_in_force: usize,
     outside_lifetime: usize,
     no_state: usize,
@@ -3227,9 +3281,12 @@ fn read_within_reporting(
     // The nested paths of every row, each kept once.
     let paths: SharedPaths = std::rc::Rc::new(std::cell::RefCell::new(Paths { pool: pool.clone(), ..Paths::default() }));
     let mut layers = Layers { pool: pool.clone(), ..Layers::default() };
+    // What the slices' scopes hold for the rest of the read.
+    let scoped: usize = scopes.iter().skip(1).map(|d| 2 * d.len()).sum();
     let mut shapes = Shapes {
         budget: added_points(text.len(), max_added),
         pool: pool.clone(),
+        scopes_held: scoped,
         scan_left: text.len().saturating_mul(8).max(MIN_ADDED_POINTS * 8),
         ..Shapes::default()
     };
@@ -3347,6 +3404,7 @@ fn read_within_reporting(
             held_for_slices += held;
             texts.push(format!("<m{decls}>{body}</m>"));
         }
+        shapes.slices_held = held_for_slices;
         let docs: Vec<Option<Document>> =
             texts.iter().map(|t| if t.is_empty() { None } else { crate::xml::parse_within(t, options(), &mut work_left).ok() }).collect();
         let node = |i: usize| docs.get(i).and_then(Option::as_ref).and_then(|d| elements(d.root_element()).next());
@@ -3478,11 +3536,11 @@ fn read_within_reporting(
     }
     pool.give(std::mem::take(&mut held_for_slices));
     // The slices' scopes are no longer needed: what they held is given back for the tables.
-    let scoped: usize = scopes.iter().skip(1).map(|d| 2 * d.len()).sum();
     drop((scopes, scope_ids));
     pool.give(scoped);
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
+    notes.short = shapes.short;
     finish(&stem, at, layers, notes, &index, shapes.refused, &paths, &pool, progress, &stopped)
 }
 
@@ -3504,7 +3562,7 @@ fn between(props: &[Node], shapes: &mut Shapes) -> Option<(Option<Vec<Coord>>, S
     // Their shapes aren't kept: what reading them took is given back.
     for end in [&a, &b] {
         if let End::Written(g) = end {
-            let (_, charge) = shapes.charged(*g, &mut notes);
+            let (_, charge) = shapes.charging(|s| s.shape(*g, &mut notes));
             shapes.refund(charge);
         }
     }
@@ -3708,8 +3766,9 @@ fn feature_rows(
             // reference point and its boundary); a kind with one is one layer, titled by its kind.
             // A shape whose positions are all empty (`<gml:pos></gml:pos>`, as the FAA writes a
             // position it doesn't have) gives none: said as no geometry, not as unreadable.
+            // One the pool had no room for is said for the file, not as unreadable.
             let empty = geom.is_none() && no_positions(g);
-            let bad = geom.is_none() && !empty;
+            let bad = geom.is_none() && !empty && !notes.short;
             let i = layers.push(kind, &name, geom, r, Some(&notes), change);
             if i.is_none() {
                 shapes.refund(charge);
@@ -3754,7 +3813,7 @@ fn feature_rows(
             if matches!(local(p), "start" | "end") {
                 // Read for what it finds (its system): it isn't drawn, and gives back what it took.
                 for g in nested_shapes(*p) {
-                    let (_, charge) = shapes.charged(g, &mut ShapeNotes::default());
+                    let (_, charge) = shapes.charging(|s| s.shape(g, &mut ShapeNotes::default()));
                     shapes.refund(charge);
                 }
             }
@@ -3801,7 +3860,7 @@ fn feature_rows(
         for g in nested_shapes(p) {
             let mut notes = ShapeNotes::default();
             let (geom, charge) = shapes.charged(g, &mut notes);
-            notes.parts_lost += usize::from(geom.is_none() && !no_positions(g));
+            notes.parts_lost += usize::from(geom.is_none() && !no_positions(g) && !notes.short);
             let (gs, n, c) = by_family.entry(element_family(local(&g))).or_default();
             n.absorb(if geom.is_some() { notes } else { notes.losses_only() });
             *c = c.and(charge);
@@ -3822,7 +3881,7 @@ fn feature_rows(
             };
             // None drawn: the row is said to be without a shape, not its shapes one by one.
             let bad = gs.is_empty() && notes.parts_lost > 0;
-            let empty = gs.is_empty() && !bad;
+            let empty = gs.is_empty() && !bad && !notes.short;
             if bad {
                 notes.parts_lost = 0;
             }
@@ -3903,12 +3962,17 @@ fn airspace(
     if drawable {
         let mut parts = Vec::new();
         for (_, _, v) in &components {
+            let was = std::mem::take(&mut notes.short);
             let read = projection(*v).map(|g| shapes.charged(g, notes));
+            let short = notes.short;
+            notes.short |= was;
             match read {
                 Some((Some(g), c)) => {
                     parts.push(g);
                     charge = charge.and(c);
                 }
+                // The pool had no room for it: said for the file, not as unreadable.
+                Some((None, _)) if short => {}
                 _ => unreadable = true,
             }
         }
@@ -3916,7 +3980,7 @@ fn airspace(
         if parts.first().is_some_and(|f| parts.iter().any(|g| family(g) != family(f))) {
             unreadable = true;
         }
-        if !unreadable {
+        if !unreadable && !notes.short {
             geom = merged(parts);
         }
     }
@@ -3943,7 +4007,7 @@ fn airspace(
             }
         } else if unreadable {
             l.unreadable += 1;
-        } else if components.len() > 1 {
+        } else if components.len() > 1 && kept {
             l.unions += 1;
         }
     }
@@ -3999,7 +4063,7 @@ fn vertical_structure(
                     } else {
                         let mut own = ShapeNotes::default();
                         (geom, charge) = shapes.charged(g, &mut own);
-                        unreadable += usize::from(geom.is_none() && !no_positions(g));
+                        unreadable += usize::from(geom.is_none() && !no_positions(g) && !own.short);
                         notes.absorb(if geom.is_some() { own } else { own.losses_only() });
                     }
                     r.shape_values(g, &format!("part_{}", local(&p)));
@@ -4019,7 +4083,7 @@ fn vertical_structure(
     for (k, (geom, r, notes, bad, charge)) in rows.into_iter().enumerate() {
         let label = geom.as_ref().map_or(first, family);
         let change = if k == 0 { (temporary > 0, snapshot) } else { (false, false) };
-        let shapeless = geom.is_none() && !bad;
+        let shapeless = geom.is_none() && !bad && !notes.short;
         let i = layers.push(kind, label, geom, r, Some(&notes), change);
         if i.is_none() {
             shapes.refund(charge);
@@ -4155,6 +4219,17 @@ fn finish(
             "the file writes more coordinates than the memory set aside for the read holds: they ran out in feature '{}', which is kept without the shapes past that point, and {after}: read a smaller extract",
             quoted(bare_id(id).as_ref())
         ));
+    }
+    for (n, kind) in notes.short.into_iter().zip(SHORT_KINDS) {
+        match n {
+            0 => {}
+            1 => file.messages.push(format!(
+                "1 shape not read, its row kept without it: the memory set aside for the read ran out, most of it holding {kind}"
+            )),
+            n => file.messages.push(format!(
+                "{n} shapes not read, their rows kept without them: the memory set aside for the read ran out, most of it holding {kind}"
+            )),
+        }
     }
     say(&mut file, index.links, "member", "members", "of the message only point elsewhere (xlink:href) and weren't followed");
     say(&mut file, notes.foreign, "element", "elements", "of members that aren't AIXM features (another schema's) not read");

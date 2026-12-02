@@ -177,8 +177,11 @@ SNAPSHOT, and that is said.
   coordinates and the points arcs add) and gives back what it lets go, so no kind of data runs
   out while room is left. Coordinates written with four decimals or more (`52.3612 13.4912`) are
   read whole at any size admitted. When the pool runs out, the read keeps what it has and says
-  what ran out and how much was left out: for coordinates, the feature they ran out in is kept
-  without the shapes past that point, and the features after it are counted. Arcs and geodesics
+  what ran out and how much was left out. When the coordinates themselves pass it, the feature
+  they ran out in is kept without the shapes past that point, and the features after it are
+  counted. When other data fills it for a while (a row of many values), a shape it has no room
+  for is left out, its row kept without it, and the result says what held the pool; the features
+  after it are read as room is given back. Arcs and geodesics
   add at most one point for each byte of the file (at least 1,000,000) while the pool has room:
   past that they are drawn with fewer points, and the result says so. Reading copies the
   namespace declarations in force for each member and time slice; a file where that copying would
