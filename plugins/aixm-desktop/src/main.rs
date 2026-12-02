@@ -95,11 +95,13 @@ fn read_aixm<R: BufRead, W: Write>(request: &Value, host: &mut Connection<R, W>,
     let bytes = read_file(path, limits)?;
     host.progress("Reading the AIXM message")?;
     // The read says what it is doing as it goes; the first progress line that can't be written
-    // ends the run once the read returns.
+    // (RustGIS closed the pipe: the run was canceled) stops the read and ends the run.
     let mut unsent = None;
-    let read = aixm::read_reporting(path, &bytes, &opts, limits, &mut |step| {
-        if unsent.is_none() {
-            unsent = host.progress(step).err();
+    let read = aixm::read_reporting(path, &bytes, &opts, limits, &mut |step| match host.progress(step) {
+        Ok(()) => true,
+        Err(e) => {
+            unsent = Some(e);
+            false
         }
     });
     if let Some(e) = unsent {
@@ -268,6 +270,32 @@ mod tests {
         let out = output::tool_output_within(aixm::read_limited("circles.xml", &bytes, &opts, &uncapped).unwrap(), reply);
         assert!(out["layers"][0]["geojson"]["features"].as_array().map_or(0, Vec::len) < 300);
         assert!(out["messages"].to_string().contains("left out"));
+    }
+
+    /// A writer that takes as many more lines as it holds, then fails as a closed pipe does.
+    struct ClosesAfter(usize);
+    impl Write for ClosesAfter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            self.0 -= buf.iter().filter(|&&b| b == b'\n').count().min(self.0);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_progress_line_that_cant_be_written_stops_the_read() {
+        // RustGIS takes the first two lines (loading, reading) and closes the pipe: the read's first
+        // report fails, and the run ends with that error rather than reading on.
+        let request = json!({"abi": 1, "kind": "tool", "id": "read-aixm", "params": {"file": DONLON, "at": "2026-01-15"}});
+        let e = handle(&request, &mut Connection::new(Cursor::new(""), ClosesAfter(2)), &LIMITS).unwrap_err();
+        assert!(e.starts_with("could not write plugin output"), "{e}");
+        // Left open, the same run is read.
+        assert!(handle(&request, &mut Connection::new(Cursor::new(""), ClosesAfter(usize::MAX)), &LIMITS).is_ok());
     }
 
     /// A folder of the system's temporary one, removed when it is dropped.

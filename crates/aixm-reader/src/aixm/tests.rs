@@ -3189,7 +3189,11 @@ fn the_allowances_together_stay_within_the_plan() {
 fn a_read_says_what_it_is_doing_as_it_goes_and_reads_the_same() {
     let opts = at("2026-01-15");
     let mut said_so: Vec<String> = Vec::new();
-    let out = read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |s| said_so.push(s.to_string())).unwrap();
+    let out = read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |s| {
+        said_so.push(s.to_string());
+        true
+    })
+    .unwrap();
     // The same layers as a read that says nothing.
     let quiet = read("donlon-aixm.xml", DONLON, &opts).unwrap();
     assert_eq!(
@@ -3206,6 +3210,32 @@ fn a_read_says_what_it_is_doing_as_it_goes_and_reads_the_same() {
     // A file refused before it is read says nothing.
     let mut nothing = Vec::new();
     let small = Limits { max_file_bytes: 10, ..Limits::WEB };
-    assert!(read_reporting("donlon-aixm.xml", DONLON, &opts, &small, &mut |s| nothing.push(s.to_string())).is_err());
+    assert!(
+        read_reporting("donlon-aixm.xml", DONLON, &opts, &small, &mut |s| {
+            nothing.push(s.to_string());
+            true
+        })
+        .is_err()
+    );
     assert!(nothing.is_empty());
+}
+
+#[test]
+fn a_progress_report_that_cant_be_given_stops_the_read() {
+    // The callback says stop at its first report and at its second: the read ends there, with an
+    // error, and reports nothing more.
+    let opts = at("2026-01-15");
+    for stop_at in [1, 2] {
+        let mut reports = 0;
+        let e = read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |_| {
+            reports += 1;
+            reports < stop_at
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(e, "donlon-aixm.xml: the read was stopped");
+        assert_eq!(reports, stop_at);
+    }
+    // Never stopped, it reads to the end.
+    assert!(read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |_| true).is_ok());
 }

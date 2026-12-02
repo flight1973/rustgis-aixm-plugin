@@ -2718,18 +2718,19 @@ impl Limits {
 /// [`read`] within `limits`: a file larger than they allow is refused with a way out, rather than
 /// read until memory runs out partway.
 pub fn read_limited(file_name: &str, bytes: &[u8], opts: &Options, limits: &Limits) -> Result<Vec<(Dataset, ReadReport)>> {
-    read_reporting(file_name, bytes, opts, limits, &mut |_| {})
+    read_reporting(file_name, bytes, opts, limits, &mut |_| true)
 }
 
 /// [`read_limited`], telling `progress` what it is doing as it goes: once it has found the
 /// message's features, as it reads them at the date (every 100,000), and when it makes
-/// the layers' columns.
+/// the layers' columns. When `progress` returns false (the report couldn't be given: the run was
+/// canceled), the read stops there with an error.
 pub fn read_reporting(
     file_name: &str,
     bytes: &[u8],
     opts: &Options,
     limits: &Limits,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Vec<(Dataset, ReadReport)>> {
     check_size(file_name, bytes.len() as u64, limits)?;
     read_within_reporting(file_name, bytes, opts, MIN_ROW_BYTES * 4, limits.planned, limits.max_added_points, progress)
@@ -2847,7 +2848,7 @@ pub const HELD_PER_BYTE: usize = 3;
 /// more.
 #[cfg(test)]
 fn read_within(file_name: &str, bytes: &[u8], opts: &Options, dense_floor: usize, planned: usize) -> Result<Vec<(Dataset, ReadReport)>> {
-    read_within_reporting(file_name, bytes, opts, dense_floor, planned, usize::MAX, &mut |_| {})
+    read_within_reporting(file_name, bytes, opts, dense_floor, planned, usize::MAX, &mut |_| true)
 }
 
 /// [`read_reporting`] past its file's size check, its tables of at most eight times the file's
@@ -2859,7 +2860,7 @@ fn read_within_reporting(
     dense_floor: usize,
     planned: usize,
     max_added: usize,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Vec<(Dataset, ReadReport)>> {
     // The file's own name, without the folders a path gives (either kind of slash), as messages and
     // layer names may show it.
@@ -2900,7 +2901,11 @@ fn read_within_reporting(
         let why = if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) };
         return Err(DataError::Format(format!("{file_name}: no features (hasMember or Member elements) in the AIXM message{why}")));
     }
-    progress(&format!("Found {} members: reading their time slices", index.members.len()));
+    // A progress report that can't be given (the run was canceled) stops the read.
+    let stopped = || DataError::Format(format!("{file_name}: the read was stopped"));
+    if !progress(&format!("Found {} members: reading their time slices", index.members.len())) {
+        return Err(stopped());
+    }
     let mut work_left = crate::xml::namespace_budget(text.len());
     let wrap = |member: &str, out: &mut String| {
         out.clear();
@@ -3051,10 +3056,12 @@ fn read_within_reporting(
             }
         }
     }
-    progress(&format!("Reading {} features at the date", order.len()));
+    if !progress(&format!("Reading {} features at the date", order.len())) {
+        return Err(stopped());
+    }
     for (done, key) in order.iter().enumerate() {
-        if done > 0 && done % PROGRESS_EVERY == 0 {
-            progress(&format!("Read {done} of {} features at the date", order.len()));
+        if done > 0 && done % PROGRESS_EVERY == 0 && !progress(&format!("Read {done} of {} features at the date", order.len())) {
+            return Err(stopped());
         }
         let Some(feature) = features.get(key) else { continue };
         if withheld.contains(key) {
@@ -3234,7 +3241,9 @@ fn read_within_reporting(
     notes.as_wgs84 = shapes.as_wgs84.take().map(|s| (s, shapes.as_wgs84_count));
     notes.assumed_system = shapes.assumed_system;
     notes.assumed_order = shapes.assumed_order.take().map(|s| (s, shapes.assumed_order_count));
-    progress("Making the layers' columns");
+    if !progress("Making the layers' columns") {
+        return Err(stopped());
+    }
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
     let mut dense_left = allow.dense;
