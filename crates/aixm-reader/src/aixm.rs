@@ -823,6 +823,8 @@ struct ShapeNotes {
 #[derive(Default)]
 struct Shapes {
     budget: usize,
+    /// Whether a curve was drawn with fewer points than it needed because `budget` ran out.
+    refused: bool,
     /// Positions written in the file that may still be read, and whether reading ran out of them
     /// (no more shapes are read: they would pass the plugin's memory). Each written position is
     /// paid for once, when its shape is read for its feature: a shape read again or ahead
@@ -935,6 +937,7 @@ impl Shapes {
         let k = n.min(self.budget);
         if k < n {
             notes.coarse = true;
+            self.refused = true;
         }
         self.budget -= k;
         k
@@ -3286,7 +3289,7 @@ fn read_within_reporting(
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
     let mut dense_left = allow.dense;
-    finish(&stem, at, layers, notes, &index, shapes.budget == 0, &paths, &mut dense_left)
+    finish(&stem, at, layers, notes, &index, shapes.refused, &paths, &mut dense_left)
 }
 
 /// A route segment's line from the points its `start` and `end` name (their `pointChoice_…`
@@ -3806,7 +3809,7 @@ fn finish(
     layers: Layers,
     notes: FileNotes,
     index: &Index,
-    budget_spent: bool,
+    points_refused: bool,
     paths: &Paths,
     dense_left: &mut usize,
 ) -> Result<Vec<(Dataset, ReadReport)>> {
@@ -3948,7 +3951,7 @@ fn finish(
         "geometries",
         "without an srsName read as urn:ogc:def:crs:EPSG::4326 (latitude first)",
     );
-    if budget_spent {
+    if points_refused {
         file.messages.push("arcs and geodesics added more points than the file's size, the memory set aside for the read or the result's size allows: the rest were drawn with fewer points");
     }
     let mut kinds_with_labels: HashMap<String, usize> = HashMap::default();

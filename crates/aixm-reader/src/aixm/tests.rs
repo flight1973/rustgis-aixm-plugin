@@ -3226,6 +3226,22 @@ fn the_points_arcs_and_geodesics_may_add_follow_the_limits() {
 }
 
 #[test]
+fn arcs_are_said_to_be_drawn_with_fewer_points_only_when_points_were_refused() {
+    // No points may be added: a file with no arcs needs none, and says nothing of them.
+    let none = Limits { max_added_points: 0, ..Limits::WEB };
+    let refused = "arcs and geodesics added more points than the file's size, the memory set aside for the read or the result's size allows: the rest were drawn with fewer points";
+    let plain = message(&point("a", &[baseline(1, 0, "2025-01-01T00:00:00Z", None, "P")]));
+    let out = read_limited("t.xml", &plain, &at("2026-01-15"), &none).unwrap();
+    assert!(!said(&out).iter().any(|m| m == refused), "{:?}", said(&out));
+    // An arc needing them is drawn with fewer, and that is said.
+    let out = read_limited("t.xml", &arc_airspace(true), &at("2026-01-15"), &none).unwrap();
+    assert!(said(&out).iter().any(|m| m == refused), "{:?}", said(&out));
+    // With room for them, nothing is.
+    let out = read_limited("t.xml", &arc_airspace(true), &at("2026-01-15"), &Limits::WEB).unwrap();
+    assert!(!said(&out).iter().any(|m| m == refused), "{:?}", said(&out));
+}
+
+#[test]
 fn the_allowances_together_stay_within_the_plan() {
     // At the web plugin's limits, at a native program's (the desktop's 1,584 MiB for files of up
     // to 512 MB), and at a plan of three times the file: every file admitted has room for a
