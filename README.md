@@ -171,39 +171,46 @@ SNAPSHOT, and that is said.
   the fuel and a 10 MB one of dense coordinates 40%, peaking at 59 and 61 MiB of the plugin's
   memory. Much larger ones stop with "it ran too long and was stopped". Read a smaller extract
   (one kind of feature, or one region), or use AIXM (Desktop).
-- **Memory.** A read is planned at up to three times the file's size beside it, within 128 MB
-  split among its rows, tables, nested values and coordinates; a file past that is refused before
-  it is read. Coordinates written with four decimals or more (`52.3612 13.4912`) are read whole
-  at any size admitted: the coordinates' share holds a position for every 16 bytes of the file
-  (2,883,584 positions in AIXM (Web)). A file of shorter positions can run out: the read keeps
-  what it has, the feature it ran out in is kept without the shapes past that point, and the
-  message names it and counts the features after it, which are left out. Rows and values past
-  their share are left out and counted. Arcs and geodesics add at most 524,288 points: past that
-  they are drawn with fewer points, and the result says so.
+- **Memory.** A read is planned at up to three times the file's size beside it, within 128 MB; a
+  file past that is refused before it is read. The 128 MB is one pool that everything the read
+  keeps takes from as it goes (rows, tables, the paths of nested values, namespace declarations,
+  coordinates and the points arcs add) and gives back what it lets go, so no kind of data runs
+  out while room is left. Coordinates written with four decimals or more (`52.3612 13.4912`) are
+  read whole at any size admitted. When the pool runs out, the read keeps what it has and says
+  what ran out and how much was left out: for coordinates, the feature they ran out in is kept
+  without the shapes past that point, and the features after it are counted. Arcs and geodesics
+  add at most one point for each byte of the file (at least 1,000,000) while the pool has room:
+  past that they are drawn with fewer points, and the result says so. Reading copies the
+  namespace declarations in force for each member and time slice; a file where that copying would
+  come to more than 64 times its size (a root declaring far more than its members hold) is
+  refused before it is read.
 - **Result.** The GeoJSON returned is kept within 60 MB, counted at the most each position and
-  value could take when written. Rows past that are left out, and each layer that loses some says
-  how many.
+  value could take when written, and each row with its share of the memory its JSON values take
+  (1,896 bytes for a row's maps, which is most of a small row's). Rows past that are left out, and
+  each layer that loses some says how many.
 
 ### AIXM (Desktop)
 
 - **Size.** Files up to 512 MB. A larger one is refused before it is read, with the advice to
   read a smaller extract. There is no fuel budget.
 - **Memory.** A run is planned at up to 2.75 GiB, counted as if all of it were held at once: the
-  file (up to 512 MiB), up to three times its size beside it while it is read, and the JSON
-  values of the reply (up to three times the 240 MiB result). The size limit keeps a run within
-  that plan, so a file past it is refused instead of running out of memory partway, for the kinds
-  of message measured. On an Apple Silicon Mac, the program peaked at 319 MiB reading a 60 MB
-  message of dense airspace coordinates (0.6 seconds) and 856 MiB for a 250 MB one
-  (2.1 seconds), 337 MiB for a 60 MB message of many values (1.5 seconds), 1.8 GiB for a 503 MB
-  one (11 seconds), and 2.6 GiB for a 503 MB message of 599,204 designated points
-  (14 seconds). A message of still smaller features can pass the plan a little, as the reply's
-  JSON values take more for a small row than the plan counts: 689,343 bare designated points in
-  503 MB peaked at 2.81 GiB.
+  file (up to 512 MiB), up to three times its size beside it while it is read (one pool, as in
+  AIXM (Web)), and the JSON values of the reply (up to three times the 240 MiB result, each row
+  counted with its maps). The size limit and the result's limit keep a run within that plan, so a
+  file past it is refused, or rows past it left out and counted, instead of running out of memory
+  partway, for the kinds of message measured. On an Apple Silicon Mac, the program peaked at
+  319 MiB reading a 60 MB message of dense airspace coordinates (0.7 seconds) and 852 MiB for a
+  250 MB one (2.1 seconds), 335 MiB for a 60 MB message of many values (1.4 seconds), 1.7 GiB for
+  a 503 MB one (12 seconds), and 2.0 GiB for a 503 MB message of 599,204 designated points and
+  2.1 GiB for one of 689,343 bare designated points (12 seconds each).
 - **Result.** RustGIS reads at most 256 MiB from a process plugin, so the GeoJSON returned is
   kept within 240 MB, counted at the most each position and value could take when written (the
-  text itself is often half that). Past about 250 MB of AIXM, some layers usually lose rows, and
-  sooner for dense coordinates (a 250 MB message of dense airspace kept 2,412 of its 4,877
-  airspaces); each says how many. Read a smaller extract, or one kind of feature, for the rest.
+  text itself is often half that), and each row with its maps' share of the memory its JSON
+  values take, as in AIXM (Web). Past about 250 MB of AIXM, some layers usually lose rows, and
+  sooner for dense coordinates (a 250 MB message of dense airspace kept 2,397 of its 4,877
+  airspaces) or many small features (a 503 MB message of 599,204 designated points kept 277,279,
+  and one of 689,343 bare ones 288,930: a small row's JSON values take several times its text);
+  each says how many. Read a smaller extract, or one kind of feature, for the rest.
   Arcs and geodesics add at most 2,419,790 points, what half the result holds: past that they are
   drawn with fewer points, and the result says so, so a message of many arcs keeps its rows.
 
