@@ -205,8 +205,8 @@ SNAPSHOT, and that is said.
   file past it is refused, or rows past it left out and counted, instead of running out of memory
   partway, for the kinds of message measured. On an Apple Silicon Mac, the program peaked at
   318 MiB reading a 60 MB message of dense airspace coordinates (0.8 seconds) and 853 MiB for a
-  250 MB one (2.1 seconds), 324 MiB for a 60 MB message of many values (1.4 seconds), 1.5 GiB for
-  a 503 MB one (11 seconds), and 2.1 GiB for 503 MB messages of 599,204 designated points and of
+  250 MB one (2.1 seconds), 324 MiB for a 60 MB message of many values (1.4 seconds), 1.8 GiB for
+  a 503 MB one (10 seconds), and 2.1 GiB for 503 MB messages of 599,204 designated points and of
   689,343 bare designated points (12 seconds each).
 - **Result.** RustGIS reads at most 256 MiB from a process plugin, so the GeoJSON returned is
   kept within 240 MB, counted at the most each position and value could take when written (the
