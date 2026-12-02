@@ -4,7 +4,9 @@ From opengeos/rustgis-rust-process-plugin-template's tests/test_package.py (MIT)
 plugin's folder in the workspace and the notices its packages carry.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -20,6 +22,10 @@ SPEC = importlib.util.spec_from_file_location("package", ROOT / "scripts/package
 PACKAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACKAGE)
 NOTICES = ["LICENSE", "NOTICE", "THIRD-PARTY-LICENSES"]
+# The fake Windows executables of the static runtime check's tests.
+FIXTURES_SPEC = importlib.util.spec_from_file_location("test_static_runtime", ROOT / "tests/test_static_runtime.py")
+FIXTURES = importlib.util.module_from_spec(FIXTURES_SPEC)
+FIXTURES_SPEC.loader.exec_module(FIXTURES)
 
 
 class PackageTests(unittest.TestCase):
@@ -181,6 +187,55 @@ class PackageTests(unittest.TestCase):
         cargo.write_text(cargo.read_text().replace('version = "0.1.0"', 'version = "0.2.0"'))
         with self.assertRaisesRegex(ValueError, "versions must match"):
             PACKAGE.package(self.root, self.binaries, ["linux"])
+
+
+    def test_a_windows_build_adds_the_static_c_runtime_to_rustflags(self):
+        """RUSTFLAGS, when set, replaces .cargo/config.toml's flags: the Windows build adds the static
+        C runtime to them, as CI does, and other platforms' builds are left as they are."""
+        self.assertEqual(PACKAGE.build_environment("windows", {})["RUSTFLAGS"], "-C target-feature=+crt-static")
+        self.assertEqual(
+            PACKAGE.build_environment("windows", {"RUSTFLAGS": "-D warnings"})["RUSTFLAGS"], "-D warnings -C target-feature=+crt-static"
+        )
+        self.assertEqual(PACKAGE.build_environment("linux", {"PATH": "p"}), {"PATH": "p"})
+
+    def test_an_executable_importing_the_visual_cpp_runtime_is_refused(self):
+        """The check CI runs on plugin.exe, run on the one packaged: a Visual C++ runtime import,
+        plain or delay-loaded, fails it."""
+        exe = self.repo / "plugin.exe"
+        exe.write_bytes(FIXTURES.executable(["KERNEL32.dll"], []))
+        PACKAGE.check_static_runtime(exe)
+        for imports, delayed in ((["KERNEL32.dll", "VCRUNTIME140.dll"], []), (["KERNEL32.dll"], ["msvcp140.dll"])):
+            exe.write_bytes(FIXTURES.executable(imports, delayed))
+            with self.assertRaisesRegex(ValueError, "Visual C\\+\\+ Redistributable"):
+                PACKAGE.check_static_runtime(exe)
+        exe.write_bytes(b"\x7fELF")
+        with self.assertRaisesRegex(ValueError, "no MZ header"):
+            PACKAGE.check_static_runtime(exe)
+
+    def test_a_windows_build_needing_the_visual_cpp_runtime_isnt_packaged(self):
+        """Built on Windows with the static runtime asked for, a plugin.exe that still imports
+        vcruntime stops the packaging before anything is packaged."""
+        built = self.repo / "target" / "release" / "plugin.exe"
+
+        def cargo(args, cwd, check, env):
+            self.assertIn("-C target-feature=+crt-static", env["RUSTFLAGS"])
+            built.parent.mkdir(parents=True, exist_ok=True)
+            built.write_bytes(FIXTURES.executable(["KERNEL32.dll", "VCRUNTIME140.dll"], []))
+
+        with (
+            patch.object(PACKAGE, "ROOT", self.root),
+            patch.object(PACKAGE, "platform_name", return_value="windows"),
+            patch.object(PACKAGE.subprocess, "run", side_effect=cargo) as run,
+            patch.object(PACKAGE, "registry_checks") as checks,
+            patch.object(PACKAGE.sys, "argv", ["package.py"]),
+            patch.dict(os.environ, {"CARGO_TARGET_DIR": ""}),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            self.assertEqual(PACKAGE.main(), 1)
+        run.assert_called_once()
+        checks.assert_not_called()
+        self.assertIn("Visual C++ Redistributable", said.getvalue())
+        self.assertFalse(list((self.repo / "dist").glob("*.rgplugin")))
 
 
 if __name__ == "__main__":

@@ -30,11 +30,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tomllib
@@ -102,6 +104,39 @@ def platform_name() -> str:
     if sys.platform not in names:
         raise ValueError(f"unsupported operating system: {sys.platform}")
     return names[sys.platform]
+
+
+def build_environment(platform: str, environ: dict[str, str]) -> dict[str, str]:
+    """The environment cargo builds the program in: on Windows, the static C runtime added to
+    RUSTFLAGS (which, when set, replaces .cargo/config.toml's flags), as CI builds it."""
+    env = dict(environ)
+    if platform == "windows":
+        flags = env.get("RUSTFLAGS", "").strip()
+        env["RUSTFLAGS"] = f"{flags} -C target-feature=+crt-static".strip()
+    return env
+
+
+def check_static_runtime(executable: Path) -> None:
+    """Fails when a Windows executable imports the Visual C++ runtime (vcruntime*.dll,
+    msvcp*.dll), as CI's check (static_runtime.py) does.
+
+    Raises:
+        ValueError: If it imports one, or isn't a Windows executable.
+    """
+    spec = importlib.util.spec_from_file_location("static_runtime", Path(__file__).resolve().parent / "static_runtime.py")
+    if spec is None or spec.loader is None:
+        raise ValueError("can't load static_runtime.py")
+    static_runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(static_runtime)
+    try:
+        dlls = static_runtime.imported_dlls(executable.read_bytes())
+    except struct.error as error:
+        raise ValueError(f"{executable}: {error}") from error
+    runtime = [d for d in dlls if static_runtime.RUNTIME.match(d)]
+    if runtime:
+        raise ValueError(
+            f"{executable} needs the Visual C++ Redistributable ({', '.join(runtime)}): build it with -C target-feature=+crt-static"
+        )
 
 
 def cargo_target(repo: Path) -> Path:
@@ -309,14 +344,21 @@ def main() -> int:
             binaries = args.binaries
             platforms = list(PLATFORMS)
         else:
-            subprocess.run(["cargo", "build", "--release", "--locked", "-p", cargo["package"]["name"]], cwd=repo, check=True)
             platform = platform_name()
+            subprocess.run(
+                ["cargo", "build", "--release", "--locked", "-p", cargo["package"]["name"]],
+                cwd=repo,
+                check=True,
+                env=build_environment(platform, dict(os.environ)),
+            )
             platforms = [platform]
             binaries = repo / "dist" / ".binaries"
             target = cargo_target(repo)
             destination = binaries / platform / PLATFORMS[platform]
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target / "release" / PLATFORMS[platform], destination)
+            if platform == "windows":
+                check_static_runtime(destination)
         checks = None if args.offline else registry_checks(repo)
         if checks is None:
             print("warning: --offline: the registry's checks weren't run", file=sys.stderr)
