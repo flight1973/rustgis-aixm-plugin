@@ -98,8 +98,9 @@ A clean file gives none. For example:
   aside` (the file is too large for AIXM (Web); use AIXM (Desktop)).
 
 While AIXM (Desktop) runs, the Tools pane shows what it is doing (loading the file, reading the
-features at the date, with a count every 100,000, and writing the layers), and **Cancel** stops
-it. AIXM (Web) can't report progress, and Cancel lets it finish and drops its result.
+members' time slices and then the features at the date, with a count every 100,000 of each,
+making each layer's columns, and writing the layers), and **Cancel** stops it at the next of
+these. AIXM (Web) can't report progress, and Cancel lets it finish and drops its result.
 
 ### On the command line
 

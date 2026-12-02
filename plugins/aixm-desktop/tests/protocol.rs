@@ -42,7 +42,12 @@ fn the_samples_give_what_the_web_plugin_gives_after_progress() {
         assert_eq!(progress[..2], ["Loading the file", "Reading the AIXM message"], "{file}");
         assert!(progress[2].starts_with("Found ") && progress[2].ends_with(" members: reading their time slices"), "{progress:?}");
         assert!(progress[3].starts_with("Reading ") && progress[3].ends_with(" features at the date"), "{progress:?}");
-        assert_eq!(progress[progress.len() - 2..], ["Making the layers' columns", "Writing the layers"], "{file}");
+        // Then each layer's columns but the last's, and the reply.
+        let columns = progress.iter().position(|p| *p == "Making the layers' columns").unwrap();
+        let layers = progress.len() - columns - 1;
+        let made: Vec<String> = (1..layers).map(|i| format!("Made the columns of {i} of {layers} layers")).collect();
+        assert_eq!(progress[columns + 1..progress.len() - 1], made[..], "{file}");
+        assert_eq!(progress.last(), Some(&"Writing the layers"), "{file}");
         let ok = &ok["ok"];
         assert_eq!(ok, &as_the_web_plugin_reads(file, at), "{file}");
         assert!(!ok["layers"].as_array().unwrap().is_empty(), "{file}");

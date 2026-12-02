@@ -2756,8 +2756,8 @@ pub fn read_limited(file_name: &str, bytes: &[u8], opts: &Options, limits: &Limi
 }
 
 /// [`read_limited`], telling `progress` what it is doing as it goes: once it has found the
-/// message's features, as it reads them at the date (every 100,000), and when it makes
-/// the layers' columns. When `progress` returns false (the report couldn't be given: the run was
+/// message's members, as it reads their time slices and then the features at the date (every
+/// 100,000 of each), and as it makes the layers' columns (after each layer). When `progress` returns false (the report couldn't be given: the run was
 /// canceled), the read stops there with an error.
 pub fn read_reporting(
     file_name: &str,
@@ -2971,6 +2971,9 @@ fn read_within_reporting(
     // Features with a slice the limits left unread: what they are then can't be known.
     let mut withheld: HashSet<String> = HashSet::default();
     for (m, &(start, end)) in index.members.iter().enumerate() {
+        if m > 0 && m % PROGRESS_EVERY == 0 && !progress(&format!("Read the time slices of {m} of {} members", index.members.len())) {
+            return Err(stopped());
+        }
         let Some(member) = text.get(start..end) else {
             notes.unreadable_members += 1;
             continue;
@@ -3289,7 +3292,7 @@ fn read_within_reporting(
     let paths = paths.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
     layers.list.sort_by_key(|l| kind_rank.get(&l.kind).copied().unwrap_or(usize::MAX));
     let mut dense_left = allow.dense;
-    finish(&stem, at, layers, notes, &index, shapes.refused, &paths, &mut dense_left)
+    finish(&stem, at, layers, notes, &index, shapes.refused, &paths, &mut dense_left, progress, &stopped)
 }
 
 /// A route segment's line from the points its `start` and `end` name (their `pointChoice_…`
@@ -3812,6 +3815,8 @@ fn finish(
     points_refused: bool,
     paths: &Paths,
     dense_left: &mut usize,
+    progress: &mut dyn FnMut(&str) -> bool,
+    stopped: &dyn Fn() -> DataError,
 ) -> Result<Vec<(Dataset, ReadReport)>> {
     let mut file = ReadReport::default();
     let say = |r: &mut ReadReport, n: usize, one: &str, many: &str, rest: &str| {
@@ -3959,7 +3964,11 @@ fn finish(
         *kinds_with_labels.entry(l.kind.clone()).or_default() += 1;
     }
     let mut out = Vec::new();
-    for layer in layers.list {
+    let count = layers.list.len();
+    for (i, layer) in layers.list.into_iter().enumerate() {
+        if i > 0 && !progress(&format!("Made the columns of {i} of {count} layers")) {
+            return Err(stopped());
+        }
         let title = if layer.label.is_empty() || kinds_with_labels.get(&layer.kind).copied().unwrap_or(0) < 2 {
             format!("{stem} {}", layer.kind)
         } else {

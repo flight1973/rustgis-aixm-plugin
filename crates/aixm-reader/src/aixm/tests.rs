@@ -3277,12 +3277,24 @@ fn a_read_says_what_it_is_doing_as_it_goes_and_reads_the_same() {
         quiet.iter().map(|(d, _)| (&d.name, d.features.len())).collect::<Vec<_>>()
     );
     assert!(said_so.first().is_some_and(|s| s.starts_with("Found ") && s.ends_with(" members: reading their time slices")), "{said_so:?}");
+    // Every PROGRESS_EVERY members, a count of those whose time slices it has read.
+    let members = said_so[0].strip_prefix("Found ").and_then(|s| s.split(' ').next()).and_then(|n| n.parse::<usize>().ok()).unwrap();
+    let indexed: Vec<&String> = said_so.iter().filter(|s| s.starts_with("Read the time slices of ")).collect();
+    assert_eq!(indexed.len(), (members - 1) / PROGRESS_EVERY, "{said_so:?}");
+    assert_eq!(
+        indexed.first().map(|s| s.as_str()),
+        Some(format!("Read the time slices of {PROGRESS_EVERY} of {members} members").as_str())
+    );
     let n = said_so.iter().find_map(|s| s.strip_prefix("Reading ")?.strip_suffix(" features at the date")?.parse::<usize>().ok()).unwrap();
     // Every PROGRESS_EVERY features read, a count of them.
-    let counts: Vec<&String> = said_so.iter().filter(|s| s.starts_with("Read ")).collect();
+    let counts: Vec<&String> = said_so.iter().filter(|s| s.starts_with("Read ") && s.ends_with(" features at the date")).collect();
     assert_eq!(counts.len(), (n - 1) / PROGRESS_EVERY, "{said_so:?}");
     assert_eq!(counts.first().map(|s| s.as_str()), Some(format!("Read {PROGRESS_EVERY} of {n} features at the date").as_str()));
-    assert_eq!(said_so.last().map(String::as_str), Some("Making the layers' columns"));
+    // Then, after each layer but the last, how many have their columns.
+    let columns = said_so.iter().position(|s| s == "Making the layers' columns").unwrap();
+    let layers = quiet.len();
+    let made: Vec<String> = (1..layers).map(|i| format!("Made the columns of {i} of {layers} layers")).collect();
+    assert_eq!(said_so[columns + 1..], made[..], "{said_so:?}");
     // A file refused before it is read says nothing.
     let mut nothing = Vec::new();
     let small = Limits { max_file_bytes: 10, ..Limits::WEB };
@@ -3314,4 +3326,23 @@ fn a_progress_report_that_cant_be_given_stops_the_read() {
     }
     // Never stopped, it reads to the end.
     assert!(read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |_| true).is_ok());
+}
+
+#[test]
+fn a_read_stopped_while_it_reads_time_slices_or_makes_columns_ends_there() {
+    // Stopped at the first count of members whose time slices are read: it reads no features at
+    // the date. Stopped at the first layer made: it makes no more.
+    let opts = at("2026-01-15");
+    for (stop, not_after) in [("Read the time slices of ", "Reading "), ("Made the columns of ", "Made the columns of 2 ")] {
+        let mut said_so: Vec<String> = Vec::new();
+        let e = read_reporting("donlon-aixm.xml", DONLON, &opts, &Limits::WEB, &mut |s| {
+            said_so.push(s.to_string());
+            !s.starts_with(stop)
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(e, "donlon-aixm.xml: the read was stopped");
+        assert!(said_so.last().is_some_and(|s| s.starts_with(stop)), "{said_so:?}");
+        assert!(!said_so.iter().any(|s| s.starts_with(not_after)), "{said_so:?}");
+    }
 }
