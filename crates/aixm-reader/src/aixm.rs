@@ -2744,6 +2744,10 @@ const ROW_COLUMN_OVERHEAD: usize = 200;
 /// go (a feature's wrapped slices once it is read, a layer's rows as its table is made), so the
 /// read never holds more than the pool was made with, and no kind runs out while room is unused.
 /// Clones share it.
+///
+/// A member or slice being parsed is held at its wrapped text, not at the tree the parser makes of
+/// it, which is dropped as soon as it is read: while one is parsed, the read can briefly hold more
+/// than the plan by that tree's size (one member's, or one feature's slices').
 #[derive(Clone, Default)]
 struct Pool(std::rc::Rc<PoolBytes>);
 
@@ -3185,7 +3189,8 @@ fn read_within_reporting(
             continue;
         };
         // Each member is parsed in a copy of the root's declarations (counted as work above), held
-        // in the pool while it is parsed: one at a time.
+        // in the pool while it is parsed: one at a time. The pool holds its text, not the parsed
+        // tree, which can briefly pass the plan by its size ([`Pool`]).
         let held = index.namespaces.len() + member.len() + WRAPPER;
         if !pool.take(held) {
             notes.past_memory += 1;

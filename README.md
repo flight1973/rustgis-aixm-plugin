@@ -175,7 +175,9 @@ SNAPSHOT, and that is said.
   file past that is refused before it is read. The 128 MB is one pool that everything the read
   keeps takes from as it goes (rows, tables, the paths of nested values, namespace declarations,
   coordinates and the points arcs add) and gives back what it lets go, so no kind of data runs
-  out while room is left. Coordinates written with four decimals or more (`52.3612 13.4912`) are
+  out while room is left. A member or time slice being parsed is counted at its text, not at the
+  tree the parser makes of it, so while one is parsed the read can briefly go past the plan by
+  that tree's size. Coordinates written with four decimals or more (`52.3612 13.4912`) are
   read whole at any size admitted. When the pool runs out, the read keeps what it has and says
   what ran out and how much was left out. When the coordinates themselves pass it, the feature
   they ran out in is kept without the shapes past that point, and the features after it are
