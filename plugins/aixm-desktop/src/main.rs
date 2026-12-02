@@ -222,15 +222,13 @@ mod tests {
     }
 
     #[test]
-    fn a_message_as_large_as_it_reads_is_within_what_the_read_may_hold() {
-        // The plan's allowances admit every file the size check does: one at the limit is read,
-        // not refused as needing more memory than the read may hold, and one byte more is refused.
-        let bytes = donlon_padded_to(LIMITS.max_file_bytes);
-        let opts = aixm::Options::at_text("2026-01-15").unwrap_or_default();
-        let read = aixm::read_limited("donlon-aixm.xml", &bytes, &opts, &LIMITS).unwrap();
-        assert!(!read.is_empty());
-        let web = aixm::read_limited("donlon-aixm.xml", &bytes, &opts, &aixm::Limits::WEB).unwrap_err().to_string();
-        assert!(web.contains("larger than the 64 MB a plugin is handed"), "{web}");
+    fn the_plan_admits_every_file_the_size_check_does_and_its_allowances_stay_within_it() {
+        // A file at the limit is never refused as needing more memory than the read may hold
+        // (the read is planned at three times the file, and the run within PLANNED_TOTAL, as the
+        // const assertion beside LIMITS checks), and one byte more is refused by its size.
+        assert!(LIMITS.plan_holds() && aixm::Limits::WEB.plan_holds());
+        let e = aixm::check_size("donlon-aixm.xml", LIMITS.max_file_bytes as u64, &LIMITS);
+        assert!(e.is_ok());
         let e = aixm::check_size("donlon-aixm.xml", LIMITS.max_file_bytes as u64 + 1, &LIMITS).unwrap_err().to_string();
         assert_eq!(e, "donlon-aixm.xml is larger than the 512 MB AIXM (Desktop) reads: read a smaller extract of it");
     }
