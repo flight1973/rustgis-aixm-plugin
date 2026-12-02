@@ -167,8 +167,8 @@ SNAPSHOT, and that is said.
 
 - **Size.** RustGIS hands a plugin files of up to 64 MB, but a WebAssembly tool also has a fixed
   budget of work (its fuel, 30 billion instructions) and 512 MB of memory. In practice about
-  10 MB is the ceiling: a 9.8 MB message of many values (the Donlon sample repeated) took 75% of
-  the fuel and a 10 MB one of dense coordinates 41%, peaking at 58 and 65 MiB of the plugin's
+  10 MB is the ceiling: a 9.8 MB message of many values (the Donlon sample repeated) took 76% of
+  the fuel and a 10 MB one of dense coordinates 40%, peaking at 59 and 61 MiB of the plugin's
   memory. Much larger ones stop with "it ran too long and was stopped". Read a smaller extract
   (one kind of feature, or one region), or use AIXM (Desktop).
 - **Memory.** A read is planned at up to three times the file's size beside it, within 128 MB
