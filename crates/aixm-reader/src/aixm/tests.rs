@@ -3674,3 +3674,35 @@ fn a_record_family_whose_row_cant_be_copied_gives_back_its_shapes() {
     let kept: usize = layers.list.iter().map(|l| l.held).sum();
     assert_eq!(pool.left(), (3 << 19) - kept - in_paths(&paths) - std::mem::size_of::<Coord>());
 }
+
+#[test]
+fn the_only_row_a_feature_makes_is_its_row_not_a_copy() {
+    // A point, a vertical structure of one part and a light system of one record, each of long
+    // values: the pool holds its row once, not twice, and it makes one row. That row is the one
+    // read, moved, not a copy beside it, so it is kept.
+    let values: String = (0..200).map(|i| format!("<aixm:p{i}>{}</aixm:p{i}>", "v".repeat(300))).collect();
+    let pos = r#"<aixm:ElevatedPoint srsName="urn:ogc:def:crs:EPSG::4326" gml:id="p"><gml:pos>52 -32</gml:pos></aixm:ElevatedPoint>"#;
+    for (kind, body) in [
+        ("DesignatedPoint", named_point("ONE")),
+        (
+            "VerticalStructure",
+            format!(
+                r#"<aixm:name>ONE</aixm:name><aixm:part><aixm:VerticalStructurePart gml:id="q"><aixm:horizontalProjection_location>{pos}</aixm:horizontalProjection_location></aixm:VerticalStructurePart></aixm:part>"#
+            ),
+        ),
+        (
+            "RunwayDirectionLightSystem",
+            format!(
+                r#"<aixm:name>ONE</aixm:name><aixm:element><aixm:GroundLightingElement gml:id="e"><aixm:location>{pos}</aixm:location></aixm:GroundLightingElement></aixm:element>"#
+            ),
+        ),
+    ] {
+        let bytes =
+            message(&feature(kind, "one", &[slice(kind, "BASELINE", 1, 0, &period("2025-01-01T00:00:00Z", None), &(body + &values))]));
+        let out = read_within("t.xml", &bytes, &at("2026-01-15"), bytes.len() * HELD_PER_BYTE).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let rows: Vec<&crate::model::Feature> = out.iter().flat_map(|(d, _)| &d.features).collect();
+        assert_eq!(rows.len(), 1, "{kind}: {:?}", said(&out));
+        assert!(rows[0].geometry.is_some(), "{kind}: {:?}", said(&out));
+        assert!(said(&out).is_empty(), "{kind}: {:?}", said(&out));
+    }
+}

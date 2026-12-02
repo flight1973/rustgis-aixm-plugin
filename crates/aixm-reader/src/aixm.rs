@@ -3692,9 +3692,12 @@ fn feature_rows(
             row.property(*p, "");
         }
         let mut first = None;
-        for (name, g) in shaped {
-            // The row first: a shape is read only for a row that is kept.
-            let Some(mut r) = row.copy() else {
+        let count = shaped.len();
+        for (k, (name, g)) in shaped.into_iter().enumerate() {
+            // The row first: a shape is read only for a row that is kept. The last is the feature's
+            // own row, moved, not a copy beside it.
+            let r = if k + 1 == count { Some(std::mem::take(row)) } else { row.copy() };
+            let Some(mut r) = r else {
                 layers.rows_over += 1;
                 continue;
             };
@@ -3785,7 +3788,9 @@ fn feature_rows(
     }
     let count = parts.len();
     for (k, p) in parts.into_iter().enumerate() {
-        let Some(mut r) = row.copy() else {
+        // The last record's row is the feature's own, moved, not a copy beside it.
+        let r = if k + 1 == count { Some(std::mem::take(row)) } else { row.copy() };
+        let Some(mut r) = r else {
             layers.rows_over += count - k;
             break;
         };
@@ -3976,7 +3981,9 @@ fn vertical_structure(
     // structure of many parts and many values can't outgrow it.
     let count = parts.len();
     for (k, vp) in parts.into_iter().enumerate() {
-        let Some(mut r) = row.copy() else {
+        // The last part's row is the structure's own, moved, not a copy beside it.
+        let r = if k + 1 == count { Some(std::mem::take(row)) } else { row.copy() };
+        let Some(mut r) = r else {
             layers.rows_over += count - k;
             break;
         };
