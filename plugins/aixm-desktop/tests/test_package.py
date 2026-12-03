@@ -28,6 +28,17 @@ FIXTURES = importlib.util.module_from_spec(FIXTURES_SPEC)
 FIXTURES_SPEC.loader.exec_module(FIXTURES)
 
 
+@contextlib.contextmanager
+def outside_ci(**env):
+    """The environment with `env` set and CI's variables taken out, for a test that runs
+    package.py with --offline: package.py refuses --offline when CI or GITHUB_ACTIONS is set, so
+    without this the test would stop at that refusal on CI's runners and pass only on a laptop."""
+    with patch.dict(os.environ, env):
+        for name in ("CI", "GITHUB_ACTIONS"):
+            os.environ.pop(name, None)
+        yield
+
+
 class PackageTests(unittest.TestCase):
     """Exercise packaging independently of native compiler availability."""
 
@@ -249,7 +260,7 @@ class PackageTests(unittest.TestCase):
                 patch.object(PACKAGE, "ROOT", self.root),
                 patch.object(PACKAGE.subprocess, "run") as cargo,
                 patch.object(PACKAGE.sys, "argv", argv),
-                patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/example"}),
+                outside_ci(GITHUB_REPOSITORY="owner/example"),
                 contextlib.redirect_stderr(io.StringIO()) as said,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -276,6 +287,7 @@ class PackageTests(unittest.TestCase):
             patch.object(PACKAGE.subprocess, "run") as cargo,
             patch.object(PACKAGE, "registry_checks") as checks,
             patch.object(PACKAGE.sys, "argv", ["package.py", "--binaries", str(self.binaries), "--offline"]),
+            outside_ci(),
             contextlib.redirect_stderr(io.StringIO()) as said,
             contextlib.redirect_stdout(io.StringIO()),
         ):
